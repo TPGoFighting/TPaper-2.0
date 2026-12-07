@@ -10,36 +10,27 @@ module.exports = {
     extend: {
       colors: {
         ink: {
-          DEFAULT: '#0F1115',
-          light: '#23272F',
-          muted: '#4B5563',
+          DEFAULT: '#0F172A',
+          secondary: '#475569',
+          muted: '#94A3B8',
         },
-        slate: {
-          DEFAULT: '#6B7280',
-          light: '#9CA3AF',
-          dark: '#374151',
-        },
-        mist: {
-          DEFAULT: '#E7E7EA',
-          light: '#F3F4F6',
-          dark: '#D1D5DB',
-        },
-        paper: {
-          DEFAULT: '#FAF7F1',
-          pure: '#FFFFFF',
-          dark: '#F2EFE8',
-          warm: '#F5F0E6',
-        },
-        orange: {
-          DEFAULT: '#FF9D1A',
-          hover: '#F08C0A',
-          light: '#FFF4E5',
-        },
-        lime: {
-          DEFAULT: '#A6E22E',
-          hover: '#95CD26',
-          light: '#F4FBE8',
-        }
+        surface: { DEFAULT: '#FFFFFF', subtle: '#F8FAFC' },
+        border: '#E2E8F0',
+        'sky-tint': '#EFF6FF',
+        'blue-soft': '#EFF6FF',
+        'blue-surface': '#DBEAFE',
+        'blue-border': '#93C5FD',
+        'blue-accent': '#2563EB',
+        'semantic-red': { DEFAULT: '#DC2626', soft: '#FEF2F2', border: '#FECACA' },
+        'semantic-orange': { DEFAULT: '#EA580C', soft: '#FFF7ED', border: '#FED7AA' },
+        'semantic-yellow': { DEFAULT: '#CA8A04', soft: '#FEFCE8', border: '#FEF08A' },
+        'semantic-green': { DEFAULT: '#059669', soft: '#ECFDF5', border: '#A7F3D0' },
+        // Aliases used by sections that still reference the previous palette.
+        slate: { DEFAULT: '#475569', light: '#64748B', dark: '#334155' },
+        mist: { DEFAULT: '#E2E8F0', light: '#F8FAFC', dark: '#CBD5E1' },
+        paper: { DEFAULT: '#FFFFFF', pure: '#FFFFFF', dark: '#F8FAFC', warm: '#EFF6FF' },
+        orange: { DEFAULT: '#EA580C', hover: '#C2410C', light: '#FFF7ED' },
+        lime: { DEFAULT: '#059669', hover: '#047857', light: '#ECFDF5' },
       },
       fontFamily: {
         display: ['var(--font-satoshi)', 'system-ui', '-apple-system', 'sans-serif'],
@@ -47,15 +38,9 @@ module.exports = {
         mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       boxShadow: {
-        'sketch': '3px 3px 0px 0px #0F1115',
-        'sketch-lg': '5px 5px 0px 0px #0F1115',
-        'sketch-xl': '8px 8px 0px 0px #0F1115',
-        'sketch-orange': '4px 4px 0px 0px #FF9D1A',
-        'sketch-sm': '2px 2px 0px 0px #0F1115',
+        'tp-card': '0 1px 2px rgba(15, 23, 42, 0.04)',
+        'tp-lift': '0 8px 24px rgba(15, 23, 42, 0.06)',
       },
-      backgroundImage: {
-        'grid-pattern': "radial-gradient(#0F1115 0.75px, transparent 0.75px), radial-gradient(#0F1115 0.75px, #FAF7F1 0.75px)",
-      }
     },
   },
   plugins: [],

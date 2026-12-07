@@ -1,8 +1,14 @@
 import { NextResponse } from 'next/server';
+import { enforceBillingAndPlatformGuard, getPlatformConfig, isAdminUser } from '@/lib/admin';
+import { auth } from '@/lib/auth';
 import { createJob, runGenerationPipeline } from '@/lib/agent/orchestrator';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { SAMPLE_PAPERS } from '@/lib/sample-papers';
 
 export async function POST(req: Request) {
+  const rateLimited = checkRateLimit(req, 'papers-generate', 20, 10 * 60_000);
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json().catch(() => ({}));
     const fileName = body.fileName || '高考物理力学强化.docx';
@@ -10,7 +16,25 @@ export async function POST(req: Request) {
       ? body.paperId
       : undefined;
 
-    const job = createJob(fileName, undefined, requestedPaperId);
+    const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
+    if (!requestedPaperId) {
+      const guardBlocked = enforceBillingAndPlatformGuard(session, 'upload');
+      if (guardBlocked) return guardBlocked;
+    } else {
+      const platform = getPlatformConfig();
+      if (platform.maintenanceMode && !isAdminUser(session?.user)) {
+        return NextResponse.json(
+          { success: false, error: platform.maintenanceMessage || '系统维护中，请稍后再试' },
+          { status: 503 },
+        );
+      }
+    }
+
+    const job = createJob(
+      fileName,
+      undefined,
+      requestedPaperId || (session?.user.id ? { ownerId: session.user.id } : undefined),
+    );
 
     // 触发后台异步 Agent 流水线
     runGenerationPipeline(job.id).catch((err) => {

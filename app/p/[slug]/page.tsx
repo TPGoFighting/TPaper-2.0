@@ -1,7 +1,9 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { resolvePublishedPaper } from '@/lib/paper-resolver';
+import { resolvePublishedPaper, resolvePublishedPaperHtml } from '@/lib/paper-resolver';
 import { PaperViewer } from './paper-viewer';
+
+export const dynamic = 'force-dynamic';
 
 export function generateStaticParams() {
   return [];
@@ -17,9 +19,13 @@ export async function generateMetadata({
   if (!paper) {
     return { title: '试卷未找到 — tpaper' };
   }
+  const title = `${paper.title} — tpaper 交互式试卷`;
+  const { description } = paper;
   return {
-    title: `${paper.title} — tpaper 交互式试卷`,
-    description: paper.description,
+    title,
+    description,
+    openGraph: { title, description, type: 'article' },
+    twitter: { card: 'summary', title, description },
   };
 }
 
@@ -31,5 +37,6 @@ export default async function PublishedPaperPage({
   const { slug } = await params;
   const paper = resolvePublishedPaper(slug);
   if (!paper) notFound();
-  return <PaperViewer slug={slug} paper={paper} />;
+  const customHtml = resolvePublishedPaperHtml(slug, paper);
+  return <PaperViewer key={slug} paper={paper} customHtml={customHtml} />;
 }

@@ -1,26 +1,34 @@
-export interface Question {
-  id: number;
-  type: 'single-choice' | 'multiple-choice' | 'fill-blank' | 'long-answer';
-  section: string;
-  question: string;
-  formula?: string;
-  image?: string;
-  options?: { key: string; text: string }[];
-  correctAnswer: string | string[];
-  explanation: string;
-  points: number;
-}
+import type {
+  MockDifficulty,
+  MockScale,
+  Paper,
+  PaperFigure,
+  PaperGenerationKind,
+  PaperPassage,
+  PassageHighlight,
+  Question,
+  QuestionLayoutArchetype,
+  QuestionPresentation,
+  SamplePaper,
+  StudyAnnotation,
+  StudyAnnotationColor,
+} from './types/paper';
 
-export interface SamplePaper {
-  id: string;
-  title: string;
-  subject: string;
-  grade: string;
-  durationMinutes: number;
-  totalPoints: number;
-  description: string;
-  questions: Question[];
-}
+export type {
+  MockDifficulty,
+  MockScale,
+  Paper,
+  PaperFigure,
+  PaperGenerationKind,
+  PaperPassage,
+  PassageHighlight,
+  Question,
+  QuestionLayoutArchetype,
+  QuestionPresentation,
+  SamplePaper,
+  StudyAnnotation,
+  StudyAnnotationColor,
+};
 
 export const SAMPLE_PAPERS: Record<string, SamplePaper> = {
   'njupt-physics-exam': {

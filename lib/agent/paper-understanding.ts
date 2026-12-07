@@ -1,6 +1,7 @@
 import { DocumentPackage, PaperBrief } from './types';
 import { createFallbackPaperFromDoc } from './fallback-helper';
 import { callQwenLLM, extractJsonFromMarkdown, ChatMessage, MessageContent } from '../llm/client';
+import { stringifyRenderableText } from '../html-generator';
 import { SamplePaper, Question, SAMPLE_PAPERS } from '../sample-papers';
 
 const UNDERSTANDING_SYSTEM_PROMPT = `你是一个资深的 AI 试卷理解与教学专家 (tpaper Document Understanding Agent)。
@@ -44,17 +45,18 @@ export async function understandPaperWithLLM(
   preferredPaperId?: string
 ): Promise<{ brief: PaperBrief; structuredPaper: SamplePaper }> {
   // 样例体验必须显式指定，真实上传文件不能按文件名猜测试卷内容。
-  if (preferredPaperId && SAMPLE_PAPERS[preferredPaperId]) {
+  if (preferredPaperId && Object.hasOwn(SAMPLE_PAPERS, preferredPaperId)) {
     const structuredPaper = SAMPLE_PAPERS[preferredPaperId];
     return { brief: generateBrief(structuredPaper), structuredPaper };
   }
 
-  const sourceText = stripAnswerSection(doc.extractedText);
-  const hasSubstantialText = sourceText && sourceText.length > 10;
+  const sourceText = stripAnswerSection(doc.extractedText).trim();
+  const hasSubstantialText = sourceText.replace(/\s/g, '').length > 10;
 
-  if (!hasSubstantialText && doc.pages.some((page) => page.imageUrl)) {
+  if (!hasSubstantialText && doc.pages.some((page) => page.imageUrl?.trim())) {
     return understandPaperFromImages(doc);
   }
+  if (!sourceText) throw new Error('无法从文档中提取可用试卷内容');
 
   if (hasSubstantialText) {
     try {
@@ -102,18 +104,11 @@ ${sourceText.slice(0, 4500)}
       }
 
       if (allQuestions.length > 0) {
-        const structuredPaper: SamplePaper = {
-          id: (paperMeta?.id || 'paper-' + Math.random().toString(36).substring(2, 8)).toLowerCase().replace(/[^a-z0-9-]/g, '-'),
-          title: paperMeta?.title || doc.filename.replace(/\.[^/.]+$/, ''),
-          subject: paperMeta?.subject || '综合学科',
-          grade: paperMeta?.grade || '大学本科',
-          durationMinutes: paperMeta?.durationMinutes || 120,
-          totalPoints: paperMeta?.totalPoints || inferTotalPoints(sourceText) || allQuestions.reduce((sum, q) => sum + q.points, 0) || 100,
-          description: paperMeta?.description || '由 tpaper 多模态 AI Agent 针对真实上传试卷自动解析生成的交互式试卷产物。',
-          questions: allQuestions,
-        };
-
-        return { brief: generateBrief(structuredPaper), structuredPaper };
+        return buildStructuredPaper(
+          doc, allQuestions, paperMeta,
+          '由 tpaper 多模态 AI Agent 针对真实上传试卷自动解析生成的交互式试卷产物。',
+          inferTotalPoints(sourceText),
+        );
       }
     } catch (err) {
       console.warn('Qwen LLM 分块解析异常，回退本地保护模式:', err);
@@ -126,7 +121,7 @@ ${sourceText.slice(0, 4500)}
 async function understandPaperFromImages(
   doc: DocumentPackage
 ): Promise<{ brief: PaperBrief; structuredPaper: SamplePaper }> {
-  const imagePages = doc.pages.filter((page) => page.imageUrl);
+  const imagePages = doc.pages.filter((page) => page.imageUrl?.trim());
   const batchSize = Math.max(1, Number(process.env.QWEN_VISION_BATCH_SIZE || 2));
   let allQuestions: Question[] = [];
   let paperMeta: any = null;
@@ -162,18 +157,26 @@ async function understandPaperFromImages(
   if (allQuestions.length === 0) {
     return getFallbackPaper(doc);
   }
+  return buildStructuredPaper(doc, allQuestions, paperMeta, '由 tpaper 视觉 OCR Agent 针对扫描试卷生成的交互式试卷产物。');
+}
 
+function buildStructuredPaper(
+  doc: DocumentPackage,
+  questions: Question[],
+  paperMeta: any,
+  fallbackDescription: string,
+  fallbackTotalPoints?: number,
+): { brief: PaperBrief; structuredPaper: SamplePaper } {
   const structuredPaper: SamplePaper = {
     id: (paperMeta?.id || 'paper-' + Math.random().toString(36).substring(2, 8)).toLowerCase().replace(/[^a-z0-9-]/g, '-'),
     title: paperMeta?.title || doc.filename.replace(/\.[^/.]+$/, ''),
     subject: paperMeta?.subject || '综合学科',
     grade: paperMeta?.grade || '大学本科',
     durationMinutes: paperMeta?.durationMinutes || 120,
-    totalPoints: paperMeta?.totalPoints || allQuestions.reduce((sum, q) => sum + q.points, 0) || 100,
-    description: paperMeta?.description || '由 tpaper 视觉 OCR Agent 针对扫描试卷生成的交互式试卷产物。',
-    questions: allQuestions,
+    totalPoints: paperMeta?.totalPoints || fallbackTotalPoints || questions.reduce((sum, q) => sum + q.points, 0) || 100,
+    description: paperMeta?.description || fallbackDescription,
+    questions,
   };
-
   return { brief: generateBrief(structuredPaper), structuredPaper };
 }
 
@@ -296,22 +299,10 @@ function normalizeQuestions(rawList: any[], startId: number = 0, defaultSection?
       formula: q.formula || '',
       options,
       correctAnswer: q.correctAnswer || q.answer || 'A',
-      explanation: normalizeExplanation(q.explanation || q.solution || '【详细解析】暂无详细解析'),
+      explanation: stringifyRenderableText(q.explanation || q.solution || '【详细解析】暂无详细解析'),
       points: q.points || (type === 'single-choice' ? 3 : type === 'fill-blank' ? 3 : 10),
     };
   });
-}
-
-function normalizeExplanation(value: unknown): string {
-  if (value == null) return '';
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return value.map(normalizeExplanation).join('、');
-  if (typeof value === 'object') {
-    return Object.entries(value as Record<string, unknown>)
-      .map(([key, item]) => `${key}：${normalizeExplanation(item)}`)
-      .join('\n');
-  }
-  return String(value);
 }
 
 function generateBrief(paper: SamplePaper): PaperBrief {

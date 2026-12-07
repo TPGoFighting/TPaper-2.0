@@ -51,7 +51,8 @@ export const metadata: Metadata = {
     description: 'AI 试卷转换与在线作答工具。',
   },
   icons: {
-    icon: '/brand/logo-lockup.png',
+    icon: '/favicon.png',
+    apple: '/brand/tp-logo.png',
   },
 };
 
@@ -65,7 +66,7 @@ export default function RootLayout({
       <head>
         <script type="application/ld+json" data-tp-seo-jsonld dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "WebApplication", name: "tpaper", url: "https://tpaper.tpgofighting.top/", description: "将 PDF、Word 或图片试卷转换成可作答、自动评分、查看解析并分享的交互式网页试卷。", applicationCategory: "EducationalApplication", inLanguage: "zh-CN" }) }} />
       </head>
-      <body className="paper-grid font-sans antialiased text-ink selection:bg-orange selection:text-ink">
+      <body id="top" className="paper-grid font-sans antialiased text-ink bg-white selection:bg-blue-surface selection:text-ink">
         {children}
       </body>
     </html>

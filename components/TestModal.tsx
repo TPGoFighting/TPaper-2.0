@@ -1,185 +1,255 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, Download, Share2, Check } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Check, Download, ExternalLink, Link2, X } from 'lucide-react';
 import { generateStandaloneTestHtml } from '@/lib/html-generator';
-import { SamplePaper, SAMPLE_PAPERS } from '@/lib/sample-papers';
-import confetti from 'canvas-confetti';
+import { createWebPaperSyncController } from '@/lib/web-progress-bridge';
+import { SAMPLE_PAPERS } from '@/lib/sample-papers';
+import type { SamplePaper } from '@/lib/sample-papers';
+import { downloadHtmlArtifact, handleGradeBridgeRequest } from './paper-bridge';
 
 interface TestModalProps {
-  paperId: string | null;
-  customPaper?: SamplePaper | null;
+  paperId: string;
+  customPaper?: SamplePaper;
   onClose: () => void;
 }
 
+const actionClass = 'inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-40';
+const brandColors = ['#2563EB', '#10B981', '#EA580C', '#EAB308', '#0F172A'];
+
 export function TestModal({ paperId, customPaper, onClose }: TestModalProps) {
+  const [fetched, setFetched] = useState<SamplePaper>();
+  const [fetchedCustomHtml, setFetchedCustomHtml] = useState<string>();
+  const [readyRefresh, setReadyRefresh] = useState<{ paper: SamplePaper; html?: string } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [actionFeedback, setActionFeedback] = useState('');
   const [copied, setCopied] = useState(false);
-  const [fetchedPaper, setFetchedPaper] = useState<SamplePaper | null>(null);
-
-  // 如果客户端未直接传入 customPaper 且不是预设样例，则通过 API 动态获取
-  useEffect(() => {
-    if (paperId && !customPaper && !SAMPLE_PAPERS[paperId]) {
-      fetch(`/api/papers/${paperId}`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.paper) {
-            setFetchedPaper(data.paper);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [paperId, customPaper]);
-
-  const paper: SamplePaper = useMemo(() => {
-    if (customPaper) return customPaper;
-    if (fetchedPaper) return fetchedPaper;
-    if (paperId && SAMPLE_PAPERS[paperId]) {
-      return SAMPLE_PAPERS[paperId];
-    }
-    return SAMPLE_PAPERS['calculus-midterm'];
-  }, [paperId, customPaper, fetchedPaper]);
-
-  // 同步生成 HTML 确保挂载即渲染
-  const iframeSrcDoc = useMemo(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    return generateStandaloneTestHtml(paper, {
-      gradingEndpoint: origin ? `${origin}/api/papers/grade` : undefined,
-      parentOrigin: origin,
-      logoSrc: '/tabbit-logo.jpg',
-    });
-  }, [paper]);
-
-  const [progressInfo, setProgressInfo] = useState<{ answered: number; total: number; percent: number }>({
-    answered: 0,
-    total: paper.questions.length,
-    percent: 0,
-  });
+  const [progress, setProgress] = useState({ answered: 0, percent: 0 });
+  const answeredRef = useRef(0);
+  answeredRef.current = progress.answered;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const reduced = useReducedMotion();
+  const paper = customPaper ?? (Object.hasOwn(SAMPLE_PAPERS, paperId) ? SAMPLE_PAPERS[paperId] : undefined) ?? fetched;
+  const path = `/p/${encodeURIComponent(paperId)}`;
+  const total = paper?.questions.length ?? 0;
 
   useEffect(() => {
-    setProgressInfo({
-      answered: 0,
-      total: paper.questions.length,
-      percent: 0,
-    });
-  }, [paper]);
-
-  // 监听来自 iframe 的 postMessage 通信事件
-  useEffect(() => {
-    const handleMessage = (e: MessageEvent) => {
-      if (!e.data || typeof e.data !== 'object') return;
-      if (e.data.type === 'TPAPER_PROGRESS') {
-        setProgressInfo({
-          answered: e.data.answered,
-          total: e.data.total,
-          percent: e.data.percent,
-        });
-      } else if (e.data.type === 'TPAPER_SUBMIT') {
-        confetti({
-          particleCount: 120,
-          spread: 80,
-          origin: { y: 0.6 },
-          colors: ['#FF9D1A', '#A6E22E', '#0F1115', '#FAF7F1'],
-        });
-      }
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      dialog?.close();
+      document.body.style.overflow = previousOverflow;
     };
-
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  if (!paperId) return null;
+  useEffect(() => {
+    if (Object.hasOwn(SAMPLE_PAPERS, paperId)) return;
+    const controller = new AbortController();
+    fetch(`/api/papers/${encodeURIComponent(paperId)}`, { signal: controller.signal, cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.success || !data.paper) throw new Error('无法加载试卷');
+        if (!controller.signal.aborted) {
+          setFetched(data.paper);
+          if (data.hasCustomHtml && typeof data.html === 'string') {
+            setFetchedCustomHtml(data.html);
+          }
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && !customPaper) setLoadError('无法加载试卷，请稍后重试');
+      });
+    return () => controller.abort();
+  }, [paperId, customPaper]);
 
-  const handleDownloadHtml = () => {
-    const blob = new Blob([iframeSrcDoc], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${paper.id}-tpaper-artifact.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  useEffect(() => {
+    if (!paper?.enriching || Object.hasOwn(SAMPLE_PAPERS, paperId)) return;
+    let active = true;
+    const deadline = Date.now() + 120_000;
+    const timer = window.setInterval(async () => {
+      if (!active || Date.now() >= deadline) {
+        window.clearInterval(timer);
+        return;
+      }
+      try {
+        const res = await fetch(`/api/papers/${encodeURIComponent(paperId)}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => null);
+        if (!active || !res.ok || !data?.paper || data.paper.enriching) return;
+        const nextHtml = data.hasCustomHtml && typeof data.html === 'string' ? data.html : undefined;
+        if (answeredRef.current === 0) {
+          setFetched(data.paper);
+          if (nextHtml) setFetchedCustomHtml(nextHtml);
+        } else {
+          setReadyRefresh({ paper: data.paper, html: nextHtml });
+        }
+        window.clearInterval(timer);
+      } catch {}
+    }, 5_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [paper?.enriching, paperId]);
 
-  const handleCopyShareUrl = () => {
-    navigator.clipboard.writeText(`https://tpaper.tpgofighting.top/p/${paper.id}`);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const iframeSrcDoc = useMemo(() => {
+    if (fetchedCustomHtml) return fetchedCustomHtml;
+    if (!paper) return undefined;
+    return generateStandaloneTestHtml(paper, { useViewerBridge: true });
+  }, [paper, fetchedCustomHtml]);
+
+  const storageKey = 'tpaper:answers:v1:' + paperId;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const syncController = createWebPaperSyncController(paperId, storageKey, (hydratedJson) => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage({
+          type: 'TPAPER_RESTORE_STATE',
+          value: hydratedJson,
+        }, '*');
+      } catch {}
+    });
+
+    const restoreLocal = () => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage({
+          type: 'TPAPER_RESTORE_STATE',
+          value: localStorage.getItem(storageKey),
+        }, '*');
+      } catch {}
+    };
+
+    async function handleMessage(event: MessageEvent) {
+      const frame = iframeRef.current?.contentWindow;
+      if (!frame || event.source !== frame || event.origin !== 'null') return;
+      const data = event.data;
+      if (data?.type === 'TPAPER_READY') {
+        restoreLocal();
+        void syncController.hydrate();
+      } else if (data?.type === 'TPAPER_SAVE_STATE' && typeof data.value === 'string') {
+        syncController.saveLocalAndScheduleSync(data.value);
+      } else if (data?.type === 'TPAPER_PROGRESS' && typeof data.answered === 'number' && Number.isFinite(data.answered)) {
+        const answered = Math.min(total, Math.max(0, Math.floor(data.answered)));
+        setProgress({ answered, percent: total ? Math.round(answered / total * 100) : 0 });
+      } else if (data?.type === 'TPAPER_GRADE_REQUEST' && typeof data.id === 'number') {
+        await handleGradeBridgeRequest(frame, data, controller.signal);
+      } else if (data?.type === 'TPAPER_SUBMIT' && !reduced) {
+        void import('canvas-confetti').then(({ default: confetti }) => {
+          if (dialogRef.current?.open) {
+            const canvas = dialogRef.current.querySelector('canvas');
+            if (!canvas) return;
+            const celebrate = confetti.create(canvas, { resize: true, useWorker: false, disableForReducedMotion: true });
+            void celebrate({ particleCount: 120, spread: 80, origin: { y: 0.6 }, colors: brandColors });
+          }
+        }).catch(() => {});
+      }
+    }
+    const handlePageHide = () => syncController.flush();
+    window.addEventListener('message', handleMessage);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      controller.abort();
+      syncController.destroy();
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [paperId, reduced, storageKey, total]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => {
+      setCopied(false);
+      setActionFeedback('');
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  function downloadHtml() {
+    if (!paper) return;
+    setActionFeedback('');
+    const html = fetchedCustomHtml ?? generateStandaloneTestHtml(paper, {
+      gradingEndpoint: new URL('/api/papers/grade', window.location.origin).href,
+    });
+    downloadHtmlArtifact(html, `${paperId}-tpaper-artifact.html`);
+  }
+
+  async function copyShareUrl() {
+    try {
+      await navigator.clipboard.writeText(new URL(path, window.location.origin).href);
+      setCopied(true);
+      setActionFeedback('已复制分享链接');
+    } catch {
+      setActionFeedback('无法自动复制，请打开独立页后复制地址');
+    }
+  }
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-ink/75 backdrop-blur-sm">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 12 }}
-          className="w-full max-w-5xl h-[92vh] bg-paper border-[2.5px] border-ink rounded-2xl shadow-[8px_8px_0px_#0F1115] flex flex-col overflow-hidden"
-        >
-          {/* 模态框头部 */}
-          <div className="bg-paper-pure border-b-[2px] border-ink px-4 sm:px-6 py-3 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
-              <span className="font-display font-extrabold text-base px-2.5 py-0.5 rounded bg-ink text-paper border border-ink">
-                TP 沙箱预览
-              </span>
-              <div>
-                <h3 className="font-display font-bold text-sm sm:text-base text-ink truncate max-w-xs sm:max-w-md">
-                  {paper.title}
-                </h3>
-                <span className="font-mono text-[11px] text-slate">
-                  答题进度：已作答 {progressInfo.answered} / 共 {progressInfo.total} 题 ({progressInfo.percent}%)
-                </span>
-              </div>
-            </div>
-
-            {/* 操作按钮 */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleDownloadHtml}
-                title="导出单文件 HTML 试卷"
-                className="hidden sm:inline-flex btn-white py-1.5 px-3 text-xs font-mono"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>导出 .html 文件</span>
-              </button>
-
-              <button
-                onClick={handleCopyShareUrl}
-                className="btn-white py-1.5 px-3 text-xs font-mono"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>已复制链接！</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="w-3.5 h-3.5 text-orange" />
-                    <span className="hidden sm:inline">复制分享链接</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                onClick={onClose}
-                className="p-1.5 rounded-lg border-[1.5px] border-ink bg-paper hover:bg-mist transition-colors text-ink shadow-[1.5px_1.5px_0px_#0F1115]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+    <dialog ref={dialogRef} aria-labelledby="test-modal-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      className="m-auto h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent p-0 text-slate-900 backdrop:bg-slate-900/60 sm:h-[92dvh] sm:max-w-[min(72rem,calc(100%_-_2rem))]">
+      <motion.div initial={reduced ? false : { opacity: 0, scale: 0.98 }}
+        animate={{ opacity: 1, scale: 1 }} transition={{ duration: reduced ? 0 : 0.2 }}
+        className="relative flex h-full flex-col overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-slate-200">
+        <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 sm:px-5">
+          <picture className="shrink-0">
+            <source srcSet="/brand/tp-logo.webp" type="image/webp" />
+            <img src="/brand/tp-logo.png" alt="TPaper" width={26} height={26} loading="lazy" decoding="async" />
+          </picture>
+          <div className="min-w-0 flex-1">
+            <h2 id="test-modal-title" title={paper?.title} className="truncate text-sm font-semibold">{paper?.title ?? '试卷'}</h2>
+            {paper ? <span className="block text-xs text-slate-600">已答 {progress.answered} / {total} 题</span> : null}
           </div>
-
-          {/* 沙箱 Iframe 容器 */}
-          <div className="flex-1 bg-paper relative overflow-hidden">
-            <iframe
-              key={`${paper.id}-${paperId}`}
-              title={paper.title}
-              srcDoc={iframeSrcDoc}
-              sandbox="allow-scripts"
-              className="w-full h-full border-0 bg-paper"
-            />
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {readyRefresh ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setFetched(readyRefresh.paper);
+                  if (readyRefresh.html) setFetchedCustomHtml(readyRefresh.html);
+                  setReadyRefresh(null);
+                }}
+                className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+              >
+                深度解析已就绪 · 刷新
+              </button>
+            ) : null}
+            <button type="button" title="导出单文件 HTML" aria-label="导出单文件 HTML"
+              disabled={!paper} onClick={downloadHtml} className={actionClass}>
+              <Download className="size-4" aria-hidden="true" />
+              <span className="hidden lg:inline">导出 HTML</span>
+            </button>
+            <button type="button" title={copied ? '已复制分享链接' : '复制分享链接'} aria-label="复制分享链接"
+              onClick={() => void copyShareUrl()} className={actionClass}>
+              {copied ? <Check className="size-4 text-emerald-700" aria-hidden="true" /> : <Link2 className="size-4" aria-hidden="true" />}
+              <span className="hidden lg:inline">{copied ? '已复制' : '复制链接'}</span>
+            </button>
+            <a href={path} target="_blank" rel="noopener noreferrer" title="新窗口打开独立页"
+              aria-label="新窗口打开独立页" className={actionClass}>
+              <ExternalLink className="size-4" aria-hidden="true" />
+            </a>
+            <button type="button" title="关闭试卷" aria-label="关闭试卷" onClick={onClose} className={actionClass}>
+              <X className="size-5" aria-hidden="true" />
+            </button>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+          <div role="status" className={actionFeedback && !copied ? 'basis-full text-xs text-red-700' : 'sr-only'}>{actionFeedback}</div>
+        </header>
+        <div role="progressbar" aria-label="作答进度" aria-valuenow={progress.percent} className="h-[2.5px] shrink-0 overflow-hidden bg-blue-50">
+          <motion.div className="h-full origin-left bg-blue-300" initial={false} animate={{ scaleX: progress.percent / 100 }}
+            transition={{ duration: reduced ? 0 : 0.25 }} />
+        </div>
+        {iframeSrcDoc && paper ? (
+          <iframe ref={iframeRef} title={paper.title} srcDoc={iframeSrcDoc} sandbox="allow-scripts"
+            className="min-h-0 w-full flex-1 border-0 bg-white" />
+        ) : (
+          <p role={loadError ? 'alert' : 'status'} className="m-auto p-4 text-sm text-slate-600">{loadError || '正在加载试卷'}</p>
+        )}
+        <canvas aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 size-full" />
+      </motion.div>
+    </dialog>
   );
 }

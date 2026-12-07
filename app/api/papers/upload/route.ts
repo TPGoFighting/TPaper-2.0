@@ -1,31 +1,102 @@
 import { NextResponse } from 'next/server';
-import { createJob, runGenerationPipeline } from '@/lib/agent/orchestrator';
+import { enforceBillingAndPlatformGuard, getPlatformConfig, isAdminUser } from '../../../../lib/admin';
+import { auth } from '../../../../lib/auth';
+import { createJob, runGenerationPipeline } from '../../../../lib/agent/orchestrator';
+import { parseMockConfig, parseUploadMode } from '../../../../lib/agent/mock-options';
+import type { UploadedSourceFile } from '../../../../lib/agent/types';
+import { checkRateLimit } from '../../../../lib/rate-limit';
+
+const MAX_UPLOAD_FILES = 30;
+const MAX_TOTAL_UPLOAD_BYTES = 62.5 * 1024 * 1024;
+
+async function readUploadedFile(file: File): Promise<UploadedSourceFile> {
+  const fileName = file.name || '试卷文档.pdf';
+  const lower = fileName.toLowerCase();
+  const isText = file.type.includes('text') || lower.endsWith('.txt') || lower.endsWith('.md')
+    || lower.endsWith('.html') || lower.endsWith('.htm');
+  return {
+    fileName,
+    mimeType: file.type || undefined,
+    content: isText ? await file.text() : Buffer.from(await file.arrayBuffer()),
+  };
+}
 
 export async function POST(req: Request) {
+  const rateLimited = checkRateLimit(req, 'papers-upload', 20, 10 * 60_000);
+  if (rateLimited) return rateLimited;
+
   try {
     const formData = await req.formData();
-    const file = formData.get('file') as File | null;
+    const uploadedEntries = [...formData.getAll('files'), ...formData.getAll('file')]
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
     const textContent = (formData.get('text') as string) || '';
-    const customFileName = (formData.get('fileName') as string) || '';
+    const customFileName = ((formData.get('fileName') as string) || '').trim();
+    const force = formData.get('force') === '1';
 
-    let fileName = customFileName || (textContent ? '试卷题目.txt' : '试卷文档.pdf');
-    let rawContent: string | Buffer = textContent;
-
-    if (file) {
-      fileName = file.name || customFileName || '试卷文档.pdf';
-      if (file.type.includes('text') || fileName.endsWith('.txt') || fileName.endsWith('.md')) {
-        rawContent = await file.text();
-      } else {
-        const arrayBuffer = await file.arrayBuffer();
-        rawContent = Buffer.from(arrayBuffer);
+    let mode;
+    let mockOptions;
+    try {
+      mode = parseUploadMode(formData.get('mode'));
+      if (mode !== 'transcribe') {
+        mockOptions = parseMockConfig(formData.get('mockConfig'), mode);
       }
+    } catch (error: any) {
+      return NextResponse.json(
+        { success: false, error: error?.message || '生成参数无效' },
+        { status: 400 },
+      );
     }
 
-    const job = createJob(fileName, rawContent);
+    const maxFiles = Math.min(MAX_UPLOAD_FILES, getPlatformConfig().maxUploadFiles);
+    const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
+    if (uploadedEntries.length > maxFiles && !isAdminUser(session?.user)) {
+      return NextResponse.json(
+        { success: false, error: `单次最多上传 ${maxFiles} 个文件` },
+        { status: 400 },
+      );
+    }
+
+    const totalFileBytes = uploadedEntries.reduce((sum, file) => sum + file.size, 0);
+    if (totalFileBytes > MAX_TOTAL_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { success: false, error: '上传文件总大小超过 62.5 MiB 限制' },
+        { status: 400 },
+      );
+    }
+
+    const guardBlocked = enforceBillingAndPlatformGuard(session, mode === 'transcribe' ? 'upload' : 'mock');
+    if (guardBlocked) return guardBlocked;
+
+    const sourceFiles = await Promise.all(uploadedEntries.map(readUploadedFile));
+    if (sourceFiles.length > 0 && textContent.trim()) {
+      sourceFiles.push({ fileName: '补充文本.txt', content: textContent, mimeType: 'text/plain' });
+    }
+
+    const defaultTextName = mode === 'mock-material' ? '学习资料.txt' : '试卷题目.txt';
+    const fileName = customFileName || (
+      sourceFiles.length === 1
+        ? sourceFiles[0].fileName
+        : sourceFiles.length > 1
+          ? `${sourceFiles[0].fileName.replace(/\.[^.]+$/, '')} 等 ${sourceFiles.length} 个文件`
+          : (textContent ? defaultTextName : '试卷文档.pdf')
+    );
+    const rawContent: string | Buffer = sourceFiles.length === 1
+      ? (typeof sourceFiles[0].content === 'string' ? sourceFiles[0].content : Buffer.from(sourceFiles[0].content))
+      : textContent;
+
+    const job = createJob(fileName, rawContent, {
+      force: force || mode !== 'transcribe',
+      mode,
+      mockOptions,
+      ...(sourceFiles.length ? { sourceFiles } : {}),
+      ...(session?.user.id ? { ownerId: session.user.id } : {}),
+    });
 
     // 启动后台 Agent 流水线
-    runGenerationPipeline(job.id).catch((err) => {
-      console.error(`Upload pipeline error for job ${job.id}:`, err);
+    setImmediate(() => {
+      void runGenerationPipeline(job.id).catch((err) => {
+        console.error(`Upload pipeline error for job ${job.id}:`, err);
+      });
     });
 
     return NextResponse.json({

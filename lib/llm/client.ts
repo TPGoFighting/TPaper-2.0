@@ -1,4 +1,5 @@
 import { jsonrepair } from 'jsonrepair';
+import { repairJsonLatexEscapes } from '../agent/latex-sanitize';
 
 interface MessageContentText {
   type: 'text';
@@ -41,8 +42,13 @@ export async function callQwenLLM(
   const model = options.model || process.env.QWEN_MODEL || 'qwen-turbo';
 
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? Number(process.env.QWEN_TIMEOUT_MS || 60000);
+  const timeoutMs = options.timeoutMs ?? Number(process.env.QWEN_TIMEOUT_MS || 120000);
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  const isOpenAiReasoningGateway = /^gpt-/i.test(model) || /token\.tpgofighting\.top/i.test(baseUrl);
+  const normalizedMessages = isOpenAiReasoningGateway
+    ? messages.map((message) => (message.role === 'system' ? { ...message, role: 'developer' } : message))
+    : messages;
 
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -53,9 +59,10 @@ export async function callQwenLLM(
       },
       body: JSON.stringify({
         model,
-        messages,
+        messages: normalizedMessages,
         temperature: options.temperature ?? 0.2,
         max_tokens: options.maxTokens ?? 3200,
+        ...(options.jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: controller.signal,
     });
@@ -85,27 +92,41 @@ export async function callQwenLLM(
 export function extractJsonFromMarkdown<T = any>(text: string): T {
   let cleaned = text.trim();
 
-  // 匹配 ```json ... ``` 或 ``` ... ```
-  const jsonMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  // Plain JSON can contain Markdown code fences inside question strings.
+  try {
+    return JSON.parse(repairJsonLatexEscapes(cleaned));
+  } catch {}
+
+  // Prefer an outer fence that spans the entire response.
+  const jsonMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*)\s*```$/i) ?? cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   if (jsonMatch && jsonMatch[1]) {
     cleaned = jsonMatch[1].trim();
   }
 
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    try {
-      const repaired = jsonrepair(cleaned);
-      return JSON.parse(repaired);
-    } catch {
-      const firstBrace = cleaned.indexOf('{');
-      const lastBrace = cleaned.lastIndexOf('}');
-      if (firstBrace !== -1) {
-        const sub = lastBrace > firstBrace ? cleaned.substring(firstBrace, lastBrace + 1) : cleaned.substring(firstBrace);
-        const repairedSub = jsonrepair(sub);
-        return JSON.parse(repairedSub);
-      }
-      throw new Error(`无法修复并解析模型返回的 JSON\n原始输出: ${text.slice(0, 300)}`);
+  function parseCandidate(candidate: string): T {
+    const repaired = repairJsonLatexEscapes(candidate);
+    for (const input of new Set([repaired, candidate])) {
+      try {
+        return JSON.parse(input);
+      } catch {}
     }
+    for (const input of new Set([repaired, candidate])) {
+      try {
+        return JSON.parse(jsonrepair(input));
+      } catch {}
+    }
+    throw new SyntaxError('无效的模型 JSON');
+  }
+
+  try {
+    return parseCandidate(cleaned);
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1) {
+      const sub = lastBrace > firstBrace ? cleaned.substring(firstBrace, lastBrace + 1) : cleaned.substring(firstBrace);
+      return parseCandidate(sub);
+    }
+    throw new Error('无法修复并解析模型返回的 JSON\n原始输出: ' + text.slice(0, 300));
   }
 }

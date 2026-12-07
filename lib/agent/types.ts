@@ -1,3 +1,5 @@
+import type { MockDifficulty, MockScale } from '../types/paper';
+
 export type JobStatus =
   | 'uploaded'
   | 'parsing'
@@ -8,6 +10,25 @@ export type JobStatus =
   | 'repairing'
   | 'ready'
   | 'failed';
+
+export type UploadMode = 'transcribe' | 'mock-material' | 'mock-paper';
+
+export interface UploadedSourceFile {
+  fileName: string;
+  content: string | Buffer | Uint8Array;
+  mimeType?: string;
+}
+
+export interface MockExamOptions {
+  mode: 'mock-material' | 'mock-paper';
+  difficulty?: MockDifficulty;
+  scale?: MockScale;
+  customQuestionCount?: number;
+  customSpec?: string;
+  focusNote?: string;
+  sourcePaperId?: string;
+  wrongQuestionIds?: number[];
+}
 
 export interface DocumentPage {
   pageNumber: number;
@@ -44,20 +65,9 @@ export interface PaperBrief {
   specialNotes: string[];
 }
 
-export interface ExperiencePlan {
-  style: 'minimal-academic' | 'modern-comic' | 'high-school-contest';
-  layout: {
-    desktop: string;
-    mobile: string;
-  };
-  navigation: 'sidebar-index' | 'top-progress' | 'stepper';
-  interactions: string[];
-  scoringMode: 'instant-auto' | 'submit-once';
-  explanationMode: 'drawer-after-submit' | 'immediate-reveal';
-}
-
 export interface StepLog {
   step: JobStatus;
+  agentRole?: string;
   title: string;
   message: string;
   timestamp: number;
@@ -66,14 +76,22 @@ export interface StepLog {
 
 export interface GenerationJob {
   id: string;
+  ownerId?: string;
   createdAt: number;
   updatedAt: number;
   status: JobStatus;
   progressPercent: number;
   fileName: string;
+  engine?: 'antigravity-api' | 'antigravity' | 'qwen' | 'sample';
+  mode?: UploadMode;
+  mockOptions?: MockExamOptions;
+  liveActivity?: string;
+  hasCustomHtml?: boolean;
+  auditReport?: Record<string, any>;
   requestedPaperId?: string;
+  force?: boolean;
+  paperId?: string;
   brief?: PaperBrief;
-  experiencePlan?: ExperiencePlan;
   htmlArtifact?: string;
   steps: StepLog[];
   error?: string;

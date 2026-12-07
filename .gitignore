@@ -13,6 +13,16 @@
 # production
 /build
 
+# local SQLite database & runtime job/paper cache
+/data/tpaper.db
+/data/tpaper.db-*
+/data/jobs/
+/data/papers/
+
+# local video & design scratch workspaces
+/promo-video/
+/.oil-ui/
+
 # misc
 .DS_Store
 *.pem
@@ -22,10 +32,12 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# local env files
+# local env & credentials
+.env
 .env*.local
+/.alipay-sandbox.json
+/.alipay-sandbox.*
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-._*

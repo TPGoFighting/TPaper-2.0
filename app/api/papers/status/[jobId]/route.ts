@@ -15,7 +15,7 @@ export async function GET(
     );
   }
 
-  const paperId = (job as any).paperId;
+  const paperId = job.paperId;
   const paper = paperId ? getPaperById(paperId) : undefined;
 
   return NextResponse.json({
@@ -24,12 +24,17 @@ export async function GET(
       id: job.id,
       fileName: job.fileName,
       status: job.status,
+      engine: job.engine,
+      mode: job.mode,
       progressPercent: job.progressPercent,
+      liveActivity: job.liveActivity,
       steps: job.steps,
       brief: job.brief,
       paperId,
       paper,
-      hasArtifact: !!job.htmlArtifact,
+      hasArtifact: job.status === 'ready' && !!paper,
+      hasCustomHtml: !!job.hasCustomHtml,
+      auditReport: job.auditReport,
       updatedAt: job.updatedAt,
       error: job.error,
     },

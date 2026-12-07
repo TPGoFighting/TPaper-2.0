@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { gradeSubjectiveAnswer } from '../../../../lib/llm/grading';
+import { checkRateLimit } from '../../../../lib/rate-limit';
 
 export async function POST(req: Request) {
+  const rateLimited = checkRateLimit(req, 'papers-grade', 60, 10 * 60_000);
+  if (rateLimited) return rateLimited;
+
   const body = await req.json().catch(() => null);
   const question = typeof body?.question === 'string' ? body.question.trim() : '';
   const answer = typeof body?.answer === 'string' ? body.answer.trim() : '';

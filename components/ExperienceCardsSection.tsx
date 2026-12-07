@@ -1,239 +1,177 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Copy, Check, Clock, Award, Share2, Sparkles } from 'lucide-react';
-import confetti from 'canvas-confetti';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { ArrowRight, ChevronLeft, ChevronRight, FileText, Grid2X2, Monitor, Smartphone } from 'lucide-react';
+import { SAMPLE_PAPERS } from '@/lib/sample-papers';
+import { demoQuestions } from './BeforeAfterSection';
+import { MascotInteractive } from './MascotInteractive';
+
+const devices = [
+  { id: 'desktop', label: '桌面端', icon: Monitor },
+  { id: 'phone', label: '手机端 100dvh 刷题', icon: Smartphone },
+] as const;
+const featured = Object.values(SAMPLE_PAPERS);
+const cardClass = 'group flex min-w-0 items-center gap-3 rounded-[14px] border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 hover:shadow-[0_8px_24px_rgba(15,23,42,0.06)] motion-safe:transition-transform motion-safe:hover:-translate-y-0.5';
+
+type RecentPaper = { slug: string; title: string; questionCount?: number };
+
+function readRecentPapers(value: unknown): RecentPaper[] {
+  if (!Array.isArray(value)) return [];
+  const papers: RecentPaper[] = [];
+  const seen = new Set(featured.map(({ id }) => id));
+  for (const entry of value) {
+    const slug = entry?.slug || entry?.id;
+    if (entry?.isSample || typeof slug !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(slug) || seen.has(slug)
+      || typeof entry?.title !== 'string' || !entry.title.trim()) continue;
+    seen.add(slug);
+    papers.push({
+      slug,
+      title: entry.title,
+      questionCount: typeof entry.questionCount === 'number' ? entry.questionCount : undefined,
+    });
+    if (papers.length === 4) break;
+  }
+  return papers;
+}
 
 export function ExperienceCardsSection() {
-  const [copied, setCopied] = useState(false);
-  const [activeTab, setActiveTab] = useState<'q1' | 'q2'>('q1');
-  const [selectedAnswer, setSelectedAnswer] = useState<string | null>('B');
+  const [device, setDevice] = useState<(typeof devices)[number]['id']>('desktop');
+  const [recent, setRecent] = useState<RecentPaper[]>([]);
+  const [portal, setPortal] = useState(true);
+  const [active, setActive] = useState(0);
+  const [answers, setAnswers] = useState<Record<number, number | undefined>>({});
+  const reduced = useReducedMotion();
+  const isPhone = device === 'phone';
+  const question = demoQuestions[active];
+  const answeredCount = Object.keys(answers).length;
 
-  const triggerConfetti = () => {
-    confetti({
-      particleCount: 80,
-      spread: 60,
-      origin: { y: 0.7 },
-      colors: ['#FF9D1A', '#A6E22E', '#0F1115', '#FAF7F1'],
-    });
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/papers', { signal: controller.signal, cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (!controller.signal.aborted && data?.success !== false) {
+          setRecent(readRecentPapers(Array.isArray(data) ? data : data?.papers));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText('https://tpaper.tpgofighting.top/p/calculus-midterm');
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
+  const questionPicker = (
+    <div className="flex flex-wrap gap-2" aria-label="答题卡" role="group">
+      {demoQuestions.map(({ prompt }, index) => (
+        <button key={prompt} type="button" aria-label={`第 ${index + 1} 题${answers[index] === undefined ? '' : '，已作答'}`}
+          aria-current={(!isPhone || !portal) && index === active ? 'step' : undefined}
+          onClick={() => { setActive(index); setPortal(false); }}
+          className={`size-8 rounded-lg border text-xs font-semibold aria-[current=step]:border-blue-300 aria-[current=step]:text-blue-700 ${answers[index] === undefined ? 'border-slate-200 bg-white' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
+          {index + 1}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
-    <section id="experience" className="py-16 sm:py-24 border-t-[2px] border-ink bg-paper relative">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        {/* 区域标题 */}
-        <div className="text-center max-w-3xl mx-auto mb-14">
-          <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-ink px-3 py-1 bg-paper-pure border-[1.5px] border-ink rounded-full shadow-[2px_2px_0px_#0F1115] mb-3">
-            <span>05 / 交互产物能力</span>
-          </div>
-          <h2 className="font-display font-black text-3xl sm:text-5xl text-ink tracking-tight">
-            不仅是 PDF 阅读器，更是真正的交互式网页
-          </h2>
-          <p className="mt-4 text-base sm:text-lg text-slate font-medium">
-            每个生成的试卷产物都是一个轻量、自包含的交互式 Web 网页应用。
-          </p>
-        </div>
-
-        {/* 模块化交互能力卡片网格 */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* 卡片 1: 智能题卡与实时选项切换 */}
-          <div className="md:col-span-2 paper-card p-6 bg-paper-pure flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between pb-3 border-b border-mist mb-4">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold bg-ink text-paper px-2 py-0.5 rounded">
-                    模块 01
-                  </span>
-                  <span className="font-display font-bold text-sm text-ink">
-                    智能试题卡片
-                  </span>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    onClick={() => {
-                      setActiveTab('q1');
-                      setSelectedAnswer('B');
-                    }}
-                    className={`font-mono text-xs px-2.5 py-1 rounded border border-ink ${
-                      activeTab === 'q1' ? 'bg-orange text-ink font-bold' : 'bg-paper text-slate'
-                    }`}
-                  >
-                    第 1 题
-                  </button>
-                  <button
-                    onClick={() => {
-                      setActiveTab('q2');
-                      setSelectedAnswer(null);
-                    }}
-                    className={`font-mono text-xs px-2.5 py-1 rounded border border-ink ${
-                      activeTab === 'q2' ? 'bg-orange text-ink font-bold' : 'bg-paper text-slate'
-                    }`}
-                  >
-                    第 2 题
-                  </button>
-                </div>
-              </div>
-
-              {activeTab === 'q1' ? (
-                <div className="space-y-3">
-                  <p className="font-sans font-bold text-sm sm:text-base text-ink">
-                    求导数：求函数 f(x) = e^(2x) · cos(x) 在 x = 0 处的一阶导数值：
-                  </p>
-                  <div className="p-2.5 bg-paper border-[1.5px] border-ink rounded-lg font-mono text-xs text-center font-bold text-ink">
-                    f&apos;(0) 其中 f(x) = e^(2x)cos(x)
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 font-mono text-xs">
-                    {[
-                      { key: 'A', text: '1' },
-                      { key: 'B', text: '2 (正确答案)' },
-                      { key: 'C', text: '-1' },
-                      { key: 'D', text: '0' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.key}
-                        onClick={() => setSelectedAnswer(opt.key)}
-                        className={`p-2.5 rounded-lg border-[1.5px] border-ink text-left font-bold transition-all ${
-                          selectedAnswer === opt.key
-                            ? 'bg-lime-light border-lime shadow-[2px_2px_0px_#0F1115]'
-                            : 'bg-paper-pure hover:bg-paper'
-                        }`}
-                      >
-                        <span className="text-slate mr-1">{opt.key}.</span> {opt.text}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="font-sans font-bold text-sm sm:text-base text-ink">
-                    定积分计算填空题：
-                  </p>
-                  <div className="p-2.5 bg-paper border-[1.5px] border-ink rounded-lg font-mono text-xs text-center font-bold text-ink">
-                    ∫₀² (3x² - 2x + 1) dx
-                  </div>
-                  <input
-                    type="text"
-                    defaultValue="6"
-                    className="w-full p-2.5 bg-paper border-[1.5px] border-ink rounded-lg font-mono text-xs font-bold outline-none focus:border-orange"
-                    placeholder="输入计算所得的整数..."
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-mist font-mono text-xs text-slate flex items-center justify-between">
-              <span>选项双向绑定 · KaTeX 公式实时渲染</span>
-              <span className="text-orange font-bold">可实时操作组件</span>
-            </div>
-          </div>
-
-          {/* 卡片 2: 实时判分与彩带庆祝 */}
-          <div className="paper-card p-6 bg-paper-pure flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 pb-3 border-b border-mist mb-4">
-                <Award className="w-4 h-4 text-orange" />
-                <span className="font-display font-bold text-sm text-ink">
-                  即时自动评分
-                </span>
-              </div>
-
-              <div className="text-center py-4">
-                <div className="inline-block p-4 rounded-2xl bg-lime-light border-[2px] border-ink shadow-[4px_4px_0px_#0F1115] mb-3">
-                  <span className="font-display font-black text-4xl sm:text-5xl text-ink">
-                    92
-                  </span>
-                  <span className="font-mono text-xs font-bold text-slate ml-1">/ 100 分</span>
-                </div>
-
-                <p className="font-mono text-xs font-bold text-emerald-800">
-                  评级 A · 5 道题已全部完成
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={triggerConfetti}
-              className="btn-primary w-full py-2.5 text-xs font-mono"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-orange" />
-              <span>测试放彩带庆祝 🎉</span>
+    <section id="experience" className="scroll-mt-24 border-t border-slate-200 bg-white py-12 sm:py-20">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">多端答题体验</h2>
+        <div className="mt-5 inline-flex max-w-full gap-1 rounded-xl bg-slate-50 p-1" role="group" aria-label="预览设备">
+          {devices.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={device === id} onClick={() => { setDevice(id); if (id === 'phone') setPortal(true); }}
+              className="relative inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 aria-pressed:text-blue-700">
+              {device === id ? (
+                <motion.span layoutId={reduced ? undefined : 'experience-device'} className="absolute inset-0 rounded-lg bg-blue-100"
+                  transition={{ type: 'spring', stiffness: 320, damping: 24 }} />
+              ) : null}
+              <Icon className="relative size-4 shrink-0" aria-hidden="true" />
+              <span className="relative">{label}</span>
             </button>
-          </div>
-
-          {/* 卡片 3: 答题计时器 */}
-          <div className="paper-card p-6 bg-paper-pure flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 pb-3 border-b border-mist mb-4">
-                <Clock className="w-4 h-4 text-orange" />
-                <span className="font-display font-bold text-sm text-ink">
-                  考试倒计时模块
-                </span>
-              </div>
-
-              <div className="text-center py-4">
-                <div className="font-mono font-black text-3xl sm:text-4xl text-ink bg-paper border-[1.5px] border-ink rounded-xl py-3 shadow-[2px_2px_0px_#0F1115]">
-                  28:45
-                </div>
-                <span className="font-mono text-[11px] text-slate font-semibold mt-2 block">
-                  支持自定义考试时长与到时自动交卷
-                </span>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-mist font-mono text-xs text-slate-dark font-bold text-center">
-              内置轻量定时器 Worker
-            </div>
-          </div>
-
-          {/* 卡片 4: 一键发布与链接分享 */}
-          <div className="md:col-span-2 paper-card p-6 bg-paper-pure flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 pb-3 border-b border-mist mb-4">
-                <Share2 className="w-4 h-4 text-orange" />
-                <span className="font-display font-bold text-sm text-ink">
-                  一键发布与多端链接分享
-                </span>
-              </div>
-
-              <p className="font-sans text-xs sm:text-sm text-slate mb-4">
-                每份试卷发布为独立、隔离的永久链接。可直接发给学生、同学或学习群组：
-              </p>
-
-              <div className="flex items-center gap-2 bg-paper border-[1.5px] border-ink rounded-xl p-2 shadow-[2px_2px_0px_#0F1115]">
-                <span className="font-mono text-xs text-ink font-bold truncate flex-1 px-2">
-                  https://tpaper.tpgofighting.top/p/calculus-midterm
-                </span>
-                <button
-                  onClick={handleCopyLink}
-                  className="btn-white py-1.5 px-3 text-xs font-mono shrink-0"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>已复制！</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>复制链接</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-mist font-mono text-xs text-slate flex items-center justify-between">
-              <span>做题者无需注册登录即可作答</span>
-              <span className="text-emerald-700 font-bold">支持公开或私密发布</span>
-            </div>
-          </div>
+          ))}
         </div>
+        <div className="mt-4 grid min-h-[22rem] place-items-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-6">
+          <AnimatePresence initial={false} mode="wait">
+            <motion.div key={device} className={`flex w-full items-center justify-center gap-4 sm:gap-8 ${isPhone ? 'max-w-lg' : 'max-w-2xl'}`}
+              initial={reduced ? false : { opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }}
+              exit={reduced ? undefined : { opacity: 0 }} transition={{ duration: reduced ? 0 : 0.18 }}>
+              <div className={`flex min-w-0 flex-col overflow-hidden border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${isPhone ? 'h-[min(100dvh,20rem)] min-h-64 w-full max-w-[15rem] rounded-[1.75rem]' : 'w-full rounded-2xl'}`}>
+                <div className="flex min-w-0 items-center gap-2 border-b border-slate-200 px-3 py-3">
+                  {isPhone && !portal ? (
+                    <button type="button" title="返回答题大盘" aria-label="返回答题大盘" onClick={() => setPortal(true)}
+                      className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-blue-50">
+                      <Grid2X2 className="size-4 text-blue-600" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <FileText className="size-4 shrink-0 text-blue-600" aria-hidden="true" />
+                  )}
+                  <p className="truncate text-sm font-semibold">微积分练习卷</p>
+                  <span className="ml-auto shrink-0 text-xs text-slate-600">{answeredCount} / {demoQuestions.length}</span>
+                </div>
+                {isPhone && portal ? (
+                  <div className="flex flex-1 flex-col justify-center gap-4 overflow-y-auto p-4 text-sm">
+                    <h3 className="font-semibold">答题大盘</h3>
+                    {questionPicker}
+                    <button type="button" onClick={() => setPortal(false)}
+                      className="rounded-lg bg-slate-900 px-3 py-2 font-medium text-white hover:bg-slate-700">
+                      {answeredCount ? '继续答题' : '开始练习'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className={`grid min-h-0 flex-1 ${isPhone ? '' : 'sm:grid-cols-[7rem_minmax(0,1fr)]'}`}>
+                    {!isPhone ? <aside className="border-b border-slate-100 p-3 sm:border-b-0 sm:border-r">{questionPicker}</aside> : null}
+                    <div className="flex min-h-0 flex-col overflow-y-auto p-3 sm:p-4">
+                      <div key={active}>
+                        <p className="mb-3 text-sm font-semibold leading-5">{active + 1}. {question.prompt}</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {question.options.map((option, index) => (
+                            <button key={option} type="button" aria-pressed={answers[active] === index}
+                              onClick={() => setAnswers((previous) => ({ ...previous, [active]: index }))}
+                              className="rounded-lg border border-slate-200 px-2 py-1.5 text-left text-xs hover:border-blue-300 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">
+                              {'ABCD'[index]}. {option}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mt-auto flex justify-between gap-2 pt-3">
+                        <button type="button" aria-label="上一题" disabled={active === 0}
+                          onClick={() => setActive(active - 1)} className="rounded-md border border-slate-200 p-1.5 disabled:opacity-35">
+                          <ChevronLeft className="size-4" aria-hidden="true" />
+                        </button>
+                        <button type="button" aria-label="下一题" disabled={active === demoQuestions.length - 1}
+                          onClick={() => setActive(active + 1)} className="rounded-md border border-slate-200 p-1.5 disabled:opacity-35">
+                          <ChevronRight className="size-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {isPhone ? <div className="shrink-0"><MascotInteractive state="phone" size="sm" showSpeech={false} /></div> : null}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+
+        {[
+          { heading: '精选试卷', items: featured.map((p) => ({ slug: p.id, title: p.title, questionCount: p.questions.length })) },
+          ...(recent.length ? [{ heading: '最近生成', items: recent }] : []),
+        ].map(({ heading, items }) => (
+          <div key={heading}>
+            <h3 className="mb-3 mt-8 text-xl font-semibold">{heading}</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {items.map((paper) => (
+                <Link key={paper.slug} href={`/p/${encodeURIComponent(paper.slug)}`} prefetch={false} className={cardClass}>
+                  <FileText className="size-5 shrink-0 text-blue-600" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold leading-5">{paper.title}</span>
+                    {paper.questionCount !== undefined ? <span className="mt-1 block text-xs text-slate-600">{paper.questionCount} 题</span> : null}
+                  </span>
+                  <ArrowRight className="size-4 shrink-0 text-slate-500 group-hover:text-blue-600" aria-hidden="true" />
+                </Link>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   );

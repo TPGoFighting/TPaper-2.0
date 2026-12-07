@@ -1,88 +1,61 @@
 'use client';
 
-import React from 'react';
-import Image from 'next/image';
-import { motion } from 'framer-motion';
-import { Zap, ShieldCheck } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { BookOpen, CircleCheck, FileCode } from 'lucide-react';
+import type { SamplePaper } from '@/lib/sample-papers';
 import { InteractiveDropzone } from './InteractiveDropzone';
-import { SamplePaper } from '@/lib/sample-papers';
+import { MascotInteractive } from './MascotInteractive';
 
 interface HeroSectionProps {
   onPaperReady: (paperId: string, customPaper?: SamplePaper) => void;
 }
 
+const features = [
+  { label: '即时批改', icon: CircleCheck, color: 'bg-emerald-600' },
+  { label: '分步解析', icon: BookOpen, color: 'bg-orange-600' },
+  { label: '单文件导出', icon: FileCode, color: 'bg-blue-300' },
+];
+
 export function HeroSection({ onPaperReady }: HeroSectionProps) {
+  const reduced = useReducedMotion();
+  const item = {
+    hidden: { opacity: 0, y: reduced ? 0 : 12 },
+    visible: { opacity: 1, y: 0, transition: { duration: reduced ? 0 : 0.24 } },
+  };
+
   return (
-    <section className="relative pt-8 pb-16 sm:pt-14 sm:pb-24 overflow-hidden">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          
-          {/* 左侧文案与吉祥物区域 */}
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4 }}
-            className="lg:col-span-6 flex flex-col"
-          >
-            {/* 顶栏徽章 */}
-            <div className="flex items-center gap-2 mb-4">
-              <span className="font-mono text-xs font-bold uppercase tracking-wider bg-orange-light text-orange border-[1.5px] border-ink px-3 py-1 rounded-full shadow-[2px_2px_0px_#0F1115] flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-orange animate-pulse" />
-                <span>AI-Native 试卷交互引擎</span>
-              </span>
-            </div>
-
-            {/* 大标题 */}
-            <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold text-ink tracking-tight leading-[1.08] mb-6">
-              把任意试卷变成
-              <br />
-              <span className="relative inline-block mt-1">
-                <span className="relative z-10 text-ink">交互式答题网页</span>
-                <span className="absolute left-0 bottom-1.5 w-full h-3.5 bg-orange -rotate-1 rounded-sm -z-0 opacity-80" />
-              </span>
-            </h1>
-
-            {/* 副标题 */}
-            <p className="font-sans text-base sm:text-lg text-slate-dark leading-relaxed mb-8 max-w-lg">
-              扔进 PDF、Word 试卷或题目照片，AI 自动理解排版并生成<strong className="text-ink font-bold">即刻作答、自动批改、分步解析</strong>的独立单文件 HTML 网页。
-            </p>
-
-            {/* 特性徽章列表 */}
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <div className="paper-badge">
-                <Zap className="w-3.5 h-3.5 text-orange" />
-                <span className="font-mono text-xs text-ink font-bold">无需传统固定题库</span>
-              </div>
-              <div className="paper-badge">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="font-mono text-xs text-ink font-bold">单 HTML 产物架构</span>
-              </div>
-            </div>
-
-            {/* 品牌主角图 */}
-            <div className="mt-8 relative w-48 h-48 sm:w-56 sm:h-56 hidden md:block">
-              <Image
-                src="/brand/hero-character-tp.png"
-                alt="tpaper character mascot"
-                fill
-                priority
-                className="object-contain"
-              />
-            </div>
+    <section className="px-4 pb-14 pt-12 sm:px-6 sm:pb-20 sm:pt-16 lg:grid lg:min-h-[min(42rem,calc(100svh-5rem))] lg:items-center">
+      <motion.div
+        initial={reduced ? false : 'hidden'}
+        animate="visible"
+        variants={{ visible: { transition: { staggerChildren: reduced ? 0 : 0.07 } } }}
+        className="mx-auto grid w-full max-w-6xl items-center gap-8 lg:grid-cols-2 lg:gap-12"
+      >
+        <div className="min-w-0">
+          <motion.h1 variants={item} className="font-display text-[clamp(1.85rem,6vw,3.5rem)] font-extrabold leading-[1.22] tracking-tight">
+            <span className="block">把任意试卷变成</span>
+            <span className="mt-1 inline-block rounded-lg bg-blue-100 px-2 pb-1">交互式答题网页</span>
+          </motion.h1>
+          <motion.p variants={item} className="mt-5 max-w-md text-base leading-7 text-slate-600 sm:text-lg">
+            上传试卷或粘贴题目，AI 自动生成可作答、批改和分享的独立网页。
+          </motion.p>
+          <motion.ul variants={item} className="mt-5 flex flex-wrap gap-2">
+            {features.map(({ label, icon: Icon, color }) => (
+              <li key={label} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700">
+                <span aria-hidden="true" className={`size-1.5 rounded-full ${color}`} />
+                <Icon className="size-3.5" aria-hidden="true" />
+                {label}
+              </li>
+            ))}
+          </motion.ul>
+          <motion.div variants={item} className="mt-4 hidden md:block">
+            <MascotInteractive state="greet" size="md" showSpeech={false} />
           </motion.div>
-
-          {/* 右侧交互上传区域 */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, delay: 0.1 }}
-            className="lg:col-span-6"
-          >
-            <InteractiveDropzone onPaperReady={(paperId, customPaper) => onPaperReady(paperId, customPaper)} />
-          </motion.div>
-
         </div>
-      </div>
+        <motion.div variants={item} className="min-w-0">
+          <InteractiveDropzone onPaperReady={onPaperReady} />
+        </motion.div>
+      </motion.div>
     </section>
   );
 }
