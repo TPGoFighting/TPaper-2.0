@@ -4,11 +4,30 @@ export const MAX_PROGRESS_BYTES = 512 * 1024;
 export const MAX_HISTORY_ITEMS = 50;
 export const MAX_SYNC_BATCH_ITEMS = 100;
 
+export interface ExamTypeStat {
+  earned: number;
+  total: number;
+  count: number;
+}
+
+export interface ExamAiDiagnosis {
+  summary: string;
+  actions: string[];
+  traps: string[];
+  generatedAt: string;
+}
+
 export interface ExamHistoryItem {
   score: number;
   total: number;
   durationSec: number;
   date: string;
+  mode?: 'exam' | 'practice';
+  predictedScore?: number;
+  guessedIds?: number[];
+  wrongIds?: number[];
+  typeStats?: Record<string, ExamTypeStat>;
+  aiDiagnosis?: ExamAiDiagnosis;
 }
 
 export interface WebPaperExtraState {
@@ -24,6 +43,9 @@ export interface CanonicalPaperProgress {
   drafts: Record<string, string>;
   starred: number[];
   wrongIds: number[];
+  guessedIds?: number[];
+  resolvedWrongIds?: number[];
+  reviewDueAt?: number;
   history: ExamHistoryItem[];
   lastPracticeQuestionId?: number;
   pendingMultipleChoices?: Record<string, string>;
@@ -104,7 +126,55 @@ function sanitizePositiveInt(raw: unknown): number | undefined {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
-function sanitizeHistory(raw: unknown): ExamHistoryItem[] {
+function sanitizeTypeStats(raw: unknown): Record<string, ExamTypeStat> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, ExamTypeStat> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const typeKey = key.trim().slice(0, 32);
+    if (!typeKey || !isRecord(value)) continue;
+    const earned = Number(value.earned);
+    const total = Number(value.total);
+    const count = Number(value.count);
+    if (!Number.isFinite(earned) || !Number.isFinite(total) || !Number.isFinite(count)) continue;
+    out[typeKey] = {
+      earned: Math.max(0, Math.round(earned * 100) / 100),
+      total: Math.max(0, Math.round(total * 100) / 100),
+      count: Math.max(0, Math.round(count)),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().slice(0, maxLen);
+    if (trimmed) out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function sanitizeAiDiagnosis(raw: unknown): ExamAiDiagnosis | undefined {
+  if (!isRecord(raw)) return undefined;
+  const summary = typeof raw.summary === 'string' ? raw.summary.trim().slice(0, 600) : '';
+  const actions = sanitizeStringList(raw.actions, 6, 240);
+  const traps = sanitizeStringList(raw.traps, 6, 240);
+  const generatedAt = typeof raw.generatedAt === 'string' && raw.generatedAt.trim()
+    ? raw.generatedAt.trim().slice(0, 48)
+    : new Date().toISOString();
+  if (!summary && actions.length === 0) return undefined;
+  return { summary, actions, traps, generatedAt };
+}
+
+function sanitizeReviewDueAt(raw: unknown): number | undefined {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+export function sanitizeHistory(raw: unknown): ExamHistoryItem[] {
   if (!Array.isArray(raw)) return [];
   const byKey = new Map<string, ExamHistoryItem>();
   for (const entry of raw) {
@@ -114,14 +184,53 @@ function sanitizeHistory(raw: unknown): ExamHistoryItem[] {
     const durationSec = Number(entry.durationSec);
     const date = typeof entry.date === 'string' ? entry.date.trim() : '';
     if (!Number.isFinite(score) || !Number.isFinite(total) || !Number.isFinite(durationSec) || !date) continue;
+    const rawPredicted = entry.predictedScore !== undefined && entry.predictedScore !== null ? Number(entry.predictedScore) : NaN;
+    const predictedScore = Number.isFinite(rawPredicted) && rawPredicted >= 0
+      ? Math.round(rawPredicted * 100) / 100
+      : undefined;
+    const guessedIds = sanitizePositiveIntList(entry.guessedIds);
+    const wrongIds = sanitizePositiveIntList(entry.wrongIds);
+    const typeStats = sanitizeTypeStats(entry.typeStats);
+    const aiDiagnosis = sanitizeAiDiagnosis(entry.aiDiagnosis);
+    const mode = entry.mode === 'exam' || entry.mode === 'practice' ? entry.mode : undefined;
+
     const item: ExamHistoryItem = {
       score: Math.max(0, score),
       total: Math.max(0, total),
       durationSec: Math.max(0, Math.round(durationSec)),
       date,
+      ...(mode ? { mode } : {}),
+      ...(predictedScore !== undefined ? { predictedScore } : {}),
+      ...(guessedIds.length > 0 ? { guessedIds } : {}),
+      ...(wrongIds.length > 0 ? { wrongIds } : {}),
+      ...(typeStats ? { typeStats } : {}),
+      ...(aiDiagnosis ? { aiDiagnosis } : {}),
     };
     const dedupKey = `${item.date}|${item.score}|${item.total}|${item.durationSec}`;
-    byKey.set(dedupKey, item);
+    const existing = byKey.get(dedupKey);
+    if (existing) {
+      // Preserve predictedScore immutably once recorded while allowing later aiDiagnosis attachment.
+      const mergedPredicted = existing.predictedScore ?? item.predictedScore;
+      const mergedMode = existing.mode ?? item.mode;
+      const mergedGuessed = existing.guessedIds ?? item.guessedIds;
+      const mergedWrong = existing.wrongIds ?? item.wrongIds;
+      const mergedStats = existing.typeStats ?? item.typeStats;
+      const mergedDiagnosis = item.aiDiagnosis ?? existing.aiDiagnosis;
+      byKey.set(dedupKey, {
+        score: existing.score,
+        total: existing.total,
+        durationSec: existing.durationSec,
+        date: existing.date,
+        ...(mergedMode ? { mode: mergedMode } : {}),
+        ...(mergedPredicted !== undefined ? { predictedScore: mergedPredicted } : {}),
+        ...(mergedGuessed?.length ? { guessedIds: mergedGuessed } : {}),
+        ...(mergedWrong?.length ? { wrongIds: mergedWrong } : {}),
+        ...(mergedStats ? { typeStats: mergedStats } : {}),
+        ...(mergedDiagnosis ? { aiDiagnosis: mergedDiagnosis } : {}),
+      });
+    } else {
+      byKey.set(dedupKey, item);
+    }
   }
   const sorted = [...byKey.values()].sort((a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0));
   return sorted.slice(-MAX_HISTORY_ITEMS);
@@ -165,11 +274,20 @@ export function sanitizePaperProgress(raw: unknown, fallbackUpdatedAt = Date.now
   const session = isRecord(obj.session) && Object.keys(obj.session).length > 0 ? obj.session : undefined;
   const webState = sanitizeWebState(obj.webState);
 
+  const wrongIds = sanitizePositiveIntList(obj.wrongIds);
+  const wrongSet = new Set(wrongIds);
+  const guessedIds = sanitizePositiveIntList(obj.guessedIds);
+  const resolvedWrongIds = sanitizePositiveIntList(obj.resolvedWrongIds).filter((id) => !wrongSet.has(id));
+  const reviewDueAt = sanitizeReviewDueAt(obj.reviewDueAt);
+
   const sanitized: CanonicalPaperProgress = {
     answers: sanitizeStringRecord(obj.answers),
     drafts: sanitizeStringRecord(obj.drafts),
     starred: sanitizePositiveIntList(obj.starred),
-    wrongIds: sanitizePositiveIntList(obj.wrongIds),
+    wrongIds,
+    ...(guessedIds.length > 0 ? { guessedIds } : {}),
+    ...(resolvedWrongIds.length > 0 ? { resolvedWrongIds } : {}),
+    ...(reviewDueAt !== undefined && wrongIds.length > 0 ? { reviewDueAt } : {}),
     history: sanitizeHistory(obj.history),
     ...(lastPracticeQuestionId !== undefined ? { lastPracticeQuestionId } : {}),
     ...(pendingMultipleChoices && Object.keys(pendingMultipleChoices).length > 0 ? { pendingMultipleChoices } : {}),
@@ -210,11 +328,28 @@ export function mergePaperProgress(a: CanonicalPaperProgress, b: CanonicalPaperP
   const session = newer.session ?? older.session;
   const webState = newer.webState ?? older.webState;
 
+  const newerWrongSet = new Set(newer.wrongIds);
+  const resolvedWrongIds = sanitizePositiveIntList([
+    ...(older.resolvedWrongIds ?? []),
+    ...(newer.resolvedWrongIds ?? []),
+  ]).filter((id) => !newerWrongSet.has(id));
+  const resolvedSet = new Set(resolvedWrongIds);
+  const wrongIds = sanitizePositiveIntList([...older.wrongIds, ...newer.wrongIds]).filter(
+    (id) => !resolvedSet.has(id),
+  );
+  const guessedIds = sanitizePositiveIntList(
+    newer.guessedIds !== undefined ? newer.guessedIds : (older.guessedIds ?? []),
+  );
+  const reviewDueAt = wrongIds.length > 0 ? (newer.reviewDueAt ?? older.reviewDueAt) : undefined;
+
   const merged: CanonicalPaperProgress = {
     answers: mergeStringRecords(older.answers, newer.answers),
     drafts: mergeStringRecords(older.drafts, newer.drafts),
     starred: sanitizePositiveIntList([...older.starred, ...newer.starred]),
-    wrongIds: sanitizePositiveIntList([...older.wrongIds, ...newer.wrongIds]),
+    wrongIds,
+    ...(guessedIds.length > 0 ? { guessedIds } : {}),
+    ...(resolvedWrongIds.length > 0 ? { resolvedWrongIds } : {}),
+    ...(reviewDueAt !== undefined ? { reviewDueAt } : {}),
     history: sanitizeHistory([...older.history, ...newer.history]),
     ...(lastPracticeQuestionId !== undefined ? { lastPracticeQuestionId } : {}),
     ...(pendingMultipleChoices && Object.keys(pendingMultipleChoices).length > 0 ? { pendingMultipleChoices } : {}),
@@ -333,6 +468,21 @@ export function getUserPaperProgress(userId: string, paperId: string): SyncedPap
   return row ? rowToItem(row) : null;
 }
 
+function preserveRecordedPredictions(existing: ExamHistoryItem[], incoming: ExamHistoryItem[]): ExamHistoryItem[] {
+  if (!existing.length || !incoming.length) return incoming;
+  const recorded = new Map<string, number>();
+  for (const item of existing) {
+    if (item.predictedScore !== undefined) {
+      recorded.set(`${item.date}|${item.score}|${item.total}|${item.durationSec}`, item.predictedScore);
+    }
+  }
+  if (!recorded.size) return incoming;
+  return incoming.map((item) => {
+    const prev = recorded.get(`${item.date}|${item.score}|${item.total}|${item.durationSec}`);
+    return prev !== undefined ? { ...item, predictedScore: prev } : item;
+  });
+}
+
 export function upsertUserPaperProgress(
   userId: string,
   paperId: string,
@@ -354,6 +504,11 @@ export function upsertUserPaperProgress(
     if (existing) {
       if (mode === 'merge' || (baseUpdatedAt !== null && existing.updatedAt > baseUpdatedAt)) {
         next = mergePaperProgress(incoming, existing.progress);
+      } else {
+        next = {
+          ...incoming,
+          history: preserveRecordedPredictions(existing.progress.history, incoming.history),
+        };
       }
     }
 
@@ -389,7 +544,10 @@ export function syncUserPaperProgressBatch(
 
       if (entry.dirty === true) {
         const next = baseUpdatedAt !== null && baseUpdatedAt === existing.updatedAt
-          ? incoming
+          ? {
+              ...incoming,
+              history: preserveRecordedPredictions(existing.progress.history, incoming.history),
+            }
           : mergePaperProgress(incoming, existing.progress);
         const authoritativeUpdatedAt = Math.max(now, existing.updatedAt + 1);
         writeRow(userId, validPaperId, next, authoritativeUpdatedAt);

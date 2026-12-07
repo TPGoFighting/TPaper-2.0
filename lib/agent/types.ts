@@ -19,6 +19,36 @@ export interface UploadedSourceFile {
   mimeType?: string;
 }
 
+export type RubricQuestionType = 'single-choice' | 'multiple-choice' | 'fill-blank' | 'long-answer';
+
+export interface ExamRubricTypeItem {
+  type: RubricQuestionType;
+  count: number;
+  pointsEach: number;
+  weightPercent: number;
+}
+
+export interface ExamRubricSectionItem {
+  title: string;
+  weightPercent: number;
+  sampleTopics: string[];
+}
+
+export interface ExamRubric {
+  sourcePaperIds: string[];
+  sourceTitles: string[];
+  subject: string;
+  grade: string;
+  questionCount: number;
+  totalPoints: number;
+  durationMinutes: number;
+  typeMix: ExamRubricTypeItem[];
+  sectionWeights: ExamRubricSectionItem[];
+  difficultyMix: { easy: number; medium: number; hard: number };
+  styleNotes: string[];
+  note?: string;
+}
+
 export interface MockExamOptions {
   mode: 'mock-material' | 'mock-paper';
   difficulty?: MockDifficulty;
@@ -27,6 +57,8 @@ export interface MockExamOptions {
   customSpec?: string;
   focusNote?: string;
   sourcePaperId?: string;
+  sourcePaperIds?: string[];
+  examRubric?: ExamRubric;
   wrongQuestionIds?: number[];
 }
 

@@ -33,10 +33,11 @@ import {
   type AntigravityRunResult,
 } from './paper-extract-utils';
 import { extractHtmlDocumentText, intakeDocument, intakeDocuments } from './document-intake';
+import { extractDeterministicRubric } from './exam-rubric';
 import { sanitizePassages, sanitizePresentation, sanitizeStudyAnnotations } from './latex-sanitize';
 import { ANSWER_FIGURE_FORMAT, PAPER_FORMAT_RULES } from './paper-format-prompt';
 import { understandPaperWithLLM } from './paper-understanding';
-import type { MockExamOptions, UploadedSourceFile } from './types';
+import type { ExamRubric, MockExamOptions, UploadedSourceFile } from './types';
 
 type Message = ApiMessage;
 
@@ -371,7 +372,10 @@ async function extractKnowledgeOutline({
 
 const MOCK_QUESTION_MIX = '按整卷规划选择题，让正确答案位置在 A/B/C/D 间尽量均匀分布，禁止连续超过两道选择题使用相同答案（多选按完整答案组合比较）。对于编程应用开发类科目，安排代码关键填空题（fill-blank）和概念辨析多选题（multiple-choice）。需要学生在手机上输入几十行代码的主观大题必须少于全卷题量的一半。';
 
-function buildBlueprintSystemPrompt(mode: MockExamOptions['mode']): string {
+function buildBlueprintSystemPrompt(mode: MockExamOptions['mode'], hasRubric: boolean): string {
+  const rubricRule = hasRubric
+    ? '\n若提供 examRubric，请融合各参考卷，严格遵循其 typeMix、sectionWeights、difficultyMix 和 styleNotes。medium 对应题项的 standard。若有 targetQuestionCount、targetTotalPoints 或 targetDurationMinutes，必须严格匹配。若用户自定义题量，按比例调整各题型题数。sourceQuestionId 仅用于主参考卷的题目。'
+    : '';
   if (mode === 'mock-material') {
     return String.raw`你是经验丰富的学科命题专家，请根据学习资料提炼的知识点与要求，规划一份结构合理、覆盖全面的模拟试卷命题蓝图。
 只输出一个合法 JSON 对象，无 Markdown 围栏或多余文字。格式如下：
@@ -401,7 +405,7 @@ function buildBlueprintSystemPrompt(mode: MockExamOptions['mode']): string {
 2. type 只能是 single-choice、multiple-choice、fill-blank、long-answer。
 3. 尽量均匀覆盖所有主要知识点，避免多题重复考查完全相同的细节点。
 4. ${MOCK_QUESTION_MIX} 在各选择题的 instruction 中写明规划的正确选项位置，供分批出题时使用。
-5. 严格零 Emoji。`;
+5. 严格零 Emoji。${rubricRule}`;
   }
 
   return String.raw`你是经验丰富的学科命题专家，请根据提供的参考试卷（或错题清单）规划一份高质量“同款变式模拟试卷”命题蓝图。
@@ -434,7 +438,7 @@ function buildBlueprintSystemPrompt(mode: MockExamOptions['mode']): string {
 3. 若指定了错题列表，所有题目都必须围绕这些错题的薄弱考点设计变式巩固题。
 4. 若原卷为英语试卷或英文专业课试卷，保持原卷语种与材料题风格。
 5. ${MOCK_QUESTION_MIX} 编程应用开发类变式允许把长代码题改为同考点填空或多选。在各选择题的 instruction 中写明规划的正确选项位置，供分批出题时使用。
-6. 严格零 Emoji。`;
+6. 严格零 Emoji。${rubricRule}`;
 }
 
 function summarizeSourcePaperForBlueprint(
@@ -467,6 +471,7 @@ function resolveTargetBlueprintSpec(
   wrongQuestionIds?: number[],
   customQuestionCount?: number,
   customSpec?: string,
+  examRubric?: ExamRubric,
 ): {
   targetCount?: number;
   targetPoints?: number;
@@ -484,7 +489,19 @@ function resolveTargetBlueprintSpec(
     ? (isWrongReview ? wrongMatches : sourcePaper.questions)
     : [];
 
-  if (scale === 'custom') {
+  if (examRubric && !isWrongReview && customQuestionCount === undefined) {
+    const { questionCount, totalPoints, durationMinutes } = examRubric;
+    return {
+      targetCount: questionCount,
+      targetPoints: totalPoints,
+      durationMinutes,
+      scaleGuide: `按参考卷考情命题，严格匹配 ${questionCount} 题、${totalPoints} 分、${durationMinutes} 分钟。`,
+      selectedQuestions,
+      isWrongReview,
+    };
+  }
+
+  if (scale === 'custom' || (examRubric && !isWrongReview && customQuestionCount !== undefined)) {
     const targetCount = customQuestionCount;
     const guideParts = ['请严格按照用户提供的自定义命题标准规划题型、题量、分值与时长。'];
     if (customQuestionCount) guideParts.push(`目标总题量严格为 ${customQuestionCount} 题。`);
@@ -709,6 +726,19 @@ export async function runMockExamPipeline({
   const timeoutMs = Math.max(configuredApiTimeout(), 45_000);
 
   let resolvedSource = sourcePaper;
+  const additionalSources: SamplePaper[] = [];
+  const referenceIds = new Set([...(mockOptions.sourcePaperIds ?? []), ...(mockOptions.examRubric?.sourcePaperIds ?? [])]);
+  if (mode === 'mock-paper' && referenceIds.size) {
+    // The orchestrator imports this pipeline, so resolve the store only when references need loading.
+    const { getPaperById } = await import('./orchestrator');
+    for (const id of referenceIds) {
+      if (id === resolvedSource?.id) continue;
+      const paper = getPaperById(id);
+      if (!paper) throw new Error(`未找到参考试卷 ${id}`);
+      if (resolvedSource) additionalSources.push(paper);
+      else resolvedSource = paper;
+    }
+  }
   let materialOutline = '';
   let usedFallback = false;
   const markFallback = () => { usedFallback = true; };
@@ -790,6 +820,8 @@ export async function runMockExamPipeline({
   }
 
   // Stage 1: ExamBlueprint
+  const examRubric = mockOptions.examRubric ?? (resolvedSource && additionalSources.length
+    ? extractDeterministicRubric([resolvedSource, ...additionalSources]) : undefined);
   const spec = resolveTargetBlueprintSpec(
     mode,
     scale,
@@ -797,7 +829,10 @@ export async function runMockExamPipeline({
     mockOptions.wrongQuestionIds,
     mockOptions.customQuestionCount,
     customSpec,
+    examRubric,
   );
+  const activeRubric = spec.isWrongReview ? undefined : examRubric;
+  const extraReferences = spec.isWrongReview ? [] : additionalSources;
   onProgress({
     status: 'understanding',
     agentRole: 'Blueprint Architect',
@@ -821,6 +856,14 @@ export async function runMockExamPipeline({
     ...(mockOptions.customQuestionCount !== undefined && { customQuestionCount: mockOptions.customQuestionCount }),
     ...(customSpec && { customSpec }),
     ...(focusNote && { focusNote }),
+    ...(activeRubric && { examRubric: activeRubric }),
+    ...(extraReferences.length > 0 && {
+      additionalSourcePapers: extraReferences.map((paper) => ({
+        id: paper.id,
+        questionCount: paper.questions.length,
+        ...summarizeSourcePaperForBlueprint(paper, paper.questions.slice(0, 8)),
+      })),
+    }),
     ...(mode === 'mock-material'
       ? { fileName: withoutEmoji(fileName), materialOutline }
       : {
@@ -830,7 +873,7 @@ export async function runMockExamPipeline({
   };
 
   const rawBlueprint = await callMockJson({
-    system: buildBlueprintSystemPrompt(mode),
+    system: buildBlueprintSystemPrompt(mode, Boolean(activeRubric)),
     messages: [{ role: 'user', content: withoutEmoji(JSON.stringify(blueprintContext)) }],
     maxTokens: Math.min(RAISED_MAX_TOKENS, 8192),
     timeoutMs,
@@ -839,9 +882,13 @@ export async function runMockExamPipeline({
   });
 
   const fallbackTitle = resolvedSource
-    ? `${resolvedSource.title}${spec.isWrongReview ? '（错题变式强化卷）' : '（模拟卷）'}`
+    ? extraReferences.length > 0
+      ? `${activeRubric?.subject || resolvedSource.title}（多卷考情预测卷）`
+      : `${resolvedSource.title}${spec.isWrongReview ? '（错题变式强化卷）' : '（模拟卷）'}`
     : `${withoutEmoji(fileName).replace(/\.[^.]+$/, '')} 模拟试卷`;
   const blueprint = normalizeBlueprint(rawBlueprint, fallbackTitle, difficulty, spec.targetCount);
+  if (activeRubric && spec.targetCount !== undefined) blueprint.items = blueprint.items.slice(0, spec.targetCount);
+  if (activeRubric && spec.durationMinutes !== undefined) blueprint.durationMinutes = spec.durationMinutes;
 
   // Stage 2: Parallel generation by blueprint batches
   const batches = groupBlueprintBatches(blueprint.items);
@@ -987,10 +1034,11 @@ export async function runMockExamPipeline({
   }
 
   // For mock-paper, regenerate any item that copied a source question too closely (>0.85)
-  if (mode === 'mock-paper' && resolvedSource?.questions.length) {
+  const sourceQuestions = [...(resolvedSource?.questions ?? []), ...extraReferences.flatMap((paper) => paper.questions)];
+  if (mode === 'mock-paper' && sourceQuestions.length) {
     for (let i = 0; i < uniqueQuestions.length; i++) {
       const current = uniqueQuestions[i];
-      const copied = findTooSimilarSource(current.question, resolvedSource.questions);
+      const copied = findTooSimilarSource(current.question, sourceQuestions);
       if (!copied) continue;
       try {
         const retried = await callMockJson({
@@ -1030,7 +1078,7 @@ export async function runMockExamPipeline({
             }],
           }]);
           const replacement = normalized.questions[0];
-          if (replacement && !findTooSimilarSource(replacement.question, resolvedSource.questions)) {
+          if (replacement && !findTooSimilarSource(replacement.question, sourceQuestions)) {
             const figure = replacement.answerFigure && normalized.figures?.[replacement.answerFigure];
             if (figure) {
               const key = 'fig_ans_retry_q' + current.id;

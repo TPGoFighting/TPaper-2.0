@@ -4,7 +4,7 @@
 
 | 仓库 | 线上域名 | 本地监听 | 职责边界 |
 | :--- | :--- | :--- | :--- |
-| `tpaper` (Next.js 15 + SQLite) | `https://tpaper.tpgofighting.top` | `127.0.0.1:8093` | 主业务后端、Better Auth 鉴权、试卷生成流水线、计费账本、Web 前台与 `/admin`、Expo OTA 分发 |
+| `tpaper` (Next.js 15 + SQLite) | `https://transpaper.space` | `127.0.0.1:8093` | 主业务后端、Better Auth 鉴权、试卷生成流水线、计费账本、Web 前台与 `/admin`、Expo OTA 分发 |
 | `tpaper-app` (Expo Router + RN) | 原生 Android / iOS | — | 移动端主客户端（OTA 热更新直连 `tpaper` API） |
 | `tp-pay` (Node HTTP + SQLite) | `https://pay.tpgofighting.top` | `127.0.0.1:8140` | 独立聚合收银网关，集中保管抖音直连商户凭证与微信/支付宝收款码，通过 HMAC Webhook 回调业务站 |
 

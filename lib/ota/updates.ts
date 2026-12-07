@@ -113,11 +113,11 @@ export function resolvePublicOrigin(req: Request): string {
   const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
   const host = forwardedHost || req.headers.get('host')?.split(',')[0]?.trim() || '';
   if (!host || /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) {
-    return 'https://tpaper.tpgofighting.top';
+    return 'https://transpaper.space';
   }
   const cfVisitor = req.headers.get('cf-visitor') || '';
   const proto =
-    cfVisitor.includes('"https"') || host.endsWith('.tpgofighting.top')
+    cfVisitor.includes('"https"') || host === 'transpaper.space' || host.endsWith('.transpaper.space') || host.endsWith('.tpgofighting.top')
       ? 'https'
       : req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
   return `${proto}://${host}`;

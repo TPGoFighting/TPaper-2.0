@@ -92,7 +92,7 @@ test('OTA manifest serves valid base64url hashes, handles current-update-id, and
     assert.equal(json.runtimeVersion, '1.1.0');
     assert.equal(json.launchAsset.contentType, 'application/javascript');
     assert.ok(!/[+/=]/.test(json.launchAsset.hash), 'hash must be base64url without padding');
-    assert.ok(json.launchAsset.url.startsWith('https://tpaper.tpgofighting.top/api/ota/assets?'));
+    assert.ok(json.launchAsset.url.startsWith('https://transpaper.space/api/ota/assets?'));
     assert.equal(json.assets.length, 1);
     assert.equal(json.assets[0].contentType, 'image/png');
     assert.equal(json.extra.expoClient.slug, 'tpaper');

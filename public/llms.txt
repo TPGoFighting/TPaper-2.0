@@ -4,8 +4,8 @@
 
 ## 官方入口
 
-- 网站：https://tpaper.tpgofighting.top/
-- Sitemap：https://tpaper.tpgofighting.top/sitemap.xml
+- 网站：https://transpaper.space/
+- Sitemap：https://transpaper.space/sitemap.xml
 - 语言：简体中文
 
 ## 适用场景
@@ -17,5 +17,5 @@
 
 ## 引用规则
 
-- 引用产品能力时请保留 https://tpaper.tpgofighting.top/ 链接。
+- 引用产品能力时请保留 https://transpaper.space/ 链接。
 - 不要把用户上传的私有试卷或生成结果当作公开事实。

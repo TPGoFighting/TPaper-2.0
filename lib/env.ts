@@ -1,7 +1,21 @@
+export const DEFAULT_PUBLIC_ORIGIN = 'https://transpaper.space';
+
+function normalizeOrigin(raw?: string): string {
+  return (raw?.trim() || '').replace(/\/+$/, '');
+}
+
+export function getPublicOrigin(): string {
+  return (
+    normalizeOrigin(process.env.TPAPER_PUBLIC_ORIGIN)
+    || normalizeOrigin(process.env.BETTER_AUTH_URL)
+    || DEFAULT_PUBLIC_ORIGIN
+  );
+}
+
 export function getAuthEnv() {
   return {
     secret: process.env.BETTER_AUTH_SECRET?.trim() || '',
-    baseUrl: process.env.BETTER_AUTH_URL?.trim() || 'https://tpaper.tpgofighting.top',
+    baseUrl: normalizeOrigin(process.env.BETTER_AUTH_URL) || normalizeOrigin(process.env.TPAPER_PUBLIC_ORIGIN) || DEFAULT_PUBLIC_ORIGIN,
     githubClientId: process.env.GITHUB_CLIENT_ID?.trim() || '',
     githubClientSecret: process.env.GITHUB_CLIENT_SECRET?.trim() || '',
     googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || '',
@@ -51,7 +65,7 @@ export function getLlmEnv() {
 
 export function getOtaEnv() {
   return {
-    publicOrigin: process.env.TPAPER_PUBLIC_ORIGIN?.trim() || 'https://tpaper.tpgofighting.top',
+    publicOrigin: normalizeOrigin(process.env.TPAPER_PUBLIC_ORIGIN) || DEFAULT_PUBLIC_ORIGIN,
     otaDir: process.env.TPAPER_OTA_DIR?.trim() || '',
     latestVersion: process.env.TPAPER_LATEST_VERSION?.trim() || '',
     latestVersionCode: process.env.TPAPER_LATEST_VERSION_CODE?.trim() || '',

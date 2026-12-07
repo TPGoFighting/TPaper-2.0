@@ -1,6 +1,10 @@
 import type { Metadata } from 'next';
 import { Space_Grotesk, Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
+import { getPublicOrigin } from '../lib/env';
 import './globals.css';
+
+const siteOrigin = getPublicOrigin();
+const siteUrl = `${siteOrigin}/`;
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ['latin'],
@@ -24,7 +28,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://tpaper.tpgofighting.top'),
+  metadataBase: new URL(siteOrigin),
   title: {
     default: 'tpaper — 把任意试卷变成交互式网页',
     template: '%s | tpaper',
@@ -43,7 +47,7 @@ export const metadata: Metadata = {
     siteName: 'tpaper',
     title: 'tpaper — 把任意试卷变成交互式网页',
     description: '将 PDF、Word 或图片试卷转换成可作答、自动评分、查看解析并分享的交互式网页试卷。',
-    url: 'https://tpaper.tpgofighting.top/',
+    url: siteUrl,
   },
   twitter: {
     card: 'summary',
@@ -64,7 +68,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" className={`${spaceGrotesk.variable} ${plusJakarta.variable} ${jetbrainsMono.variable}`}>
       <head>
-        <script type="application/ld+json" data-tp-seo-jsonld dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "WebApplication", name: "tpaper", url: "https://tpaper.tpgofighting.top/", description: "将 PDF、Word 或图片试卷转换成可作答、自动评分、查看解析并分享的交互式网页试卷。", applicationCategory: "EducationalApplication", inLanguage: "zh-CN" }) }} />
+        <script type="application/ld+json" data-tp-seo-jsonld dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "WebApplication", name: "tpaper", url: siteUrl, description: "将 PDF、Word 或图片试卷转换成可作答、自动评分、查看解析并分享的交互式网页试卷。", applicationCategory: "EducationalApplication", inLanguage: "zh-CN" }) }} />
       </head>
       <body id="top" className="paper-grid font-sans antialiased text-ink bg-white selection:bg-blue-surface selection:text-ink">
         {children}

@@ -15,7 +15,7 @@ const { values } = parseArgs({
     password: { type: 'string' },
   },
 });
-const baseUrl = new URL(values.url ?? process.env.TPAPER_CANARY_URL ?? 'https://tpaper.tpgofighting.top');
+const baseUrl = new URL(values.url ?? process.env.TPAPER_CANARY_URL ?? 'https://transpaper.space');
 const runId = randomUUID();
 const fileName = 'tpaper-canary-' + runId + '.txt';
 const fixture = [

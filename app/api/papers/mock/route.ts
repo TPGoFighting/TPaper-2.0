@@ -4,7 +4,6 @@ import { auth } from '../../../../lib/auth';
 import { createJob, getPaperById, runGenerationPipeline } from '../../../../lib/agent/orchestrator';
 import { parseMockConfig } from '../../../../lib/agent/mock-options';
 import { checkRateLimit } from '../../../../lib/rate-limit';
-import { SAMPLE_PAPERS } from '../../../../lib/sample-papers';
 
 export async function POST(req: Request) {
   const rateLimited = checkRateLimit(req, 'papers-mock', 20, 10 * 60_000);
@@ -16,14 +15,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: '请求体必须是 JSON 对象' }, { status: 400 });
     }
 
-    const sourcePaperId = typeof body.sourcePaperId === 'string' ? body.sourcePaperId.trim() : '';
-    if (!sourcePaperId) {
+    const primaryId = typeof body.sourcePaperId === 'string' ? body.sourcePaperId.trim() : '';
+    if (!primaryId && (body.sourcePaperId !== undefined || body.sourcePaperIds === undefined)) {
       return NextResponse.json({ success: false, error: '缺少参考试卷编号 sourcePaperId' }, { status: 400 });
     }
 
-    const sourcePaper = getPaperById(sourcePaperId) || SAMPLE_PAPERS[sourcePaperId];
-    if (!sourcePaper) {
-      return NextResponse.json({ success: false, error: `未找到参考试卷 ${sourcePaperId}` }, { status: 404 });
+    const primaryPaper = primaryId ? getPaperById(primaryId) : undefined;
+    if (primaryId && !primaryPaper) {
+      return NextResponse.json({ success: false, error: `未找到参考试卷 ${primaryId}` }, { status: 404 });
     }
 
     let mockOptions;
@@ -32,6 +31,21 @@ export async function POST(req: Request) {
     } catch (error: any) {
       return NextResponse.json({ success: false, error: error?.message || '模拟卷配置无效' }, { status: 400 });
     }
+    const sourcePaperId = primaryId || mockOptions.sourcePaperIds?.[0];
+    if (!sourcePaperId) {
+      return NextResponse.json({ success: false, error: '缺少参考试卷编号 sourcePaperId' }, { status: 400 });
+    }
+    const sourcePaper = primaryPaper ?? getPaperById(sourcePaperId);
+    if (!sourcePaper) {
+      return NextResponse.json({ success: false, error: `未找到参考试卷 ${sourcePaperId}` }, { status: 404 });
+    }
+    const extraIds = new Set([...(mockOptions.sourcePaperIds ?? []), ...(mockOptions.examRubric?.sourcePaperIds ?? [])]);
+    extraIds.delete(sourcePaperId);
+    for (const id of extraIds) {
+      if (!getPaperById(id)) {
+        return NextResponse.json({ success: false, error: `未找到参考试卷 ${id}` }, { status: 404 });
+      }
+    }
     mockOptions.sourcePaperId = sourcePaperId;
 
     const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
@@ -39,7 +53,10 @@ export async function POST(req: Request) {
     if (guardBlocked) return guardBlocked;
 
     const isWrongReview = Boolean(mockOptions.wrongQuestionIds?.length);
-    const fileName = `${sourcePaper.title}${isWrongReview ? '（错题变式卷）' : '（模拟卷）'}`;
+    const sourceCount = Math.max(mockOptions.sourcePaperIds?.length ?? 0, mockOptions.examRubric?.sourcePaperIds.length ?? 0);
+    const fileName = sourceCount >= 2
+      ? `${mockOptions.examRubric?.subject || sourcePaper.subject || sourcePaper.title}（${sourceCount}卷考情预测卷）`
+      : `${sourcePaper.title}${isWrongReview ? '（错题变式卷）' : '（模拟卷）'}`;
     const job = createJob(fileName, undefined, {
       force: true,
       mode: 'mock-paper',

@@ -1,4 +1,4 @@
-import type { CanonicalPaperProgress } from './study-sync';
+import type { CanonicalPaperProgress, ExamAiDiagnosis, ExamHistoryItem, ExamTypeStat } from './study-sync';
 
 export interface WebRawPaperState {
   mode?: 'practice' | 'exam';
@@ -8,6 +8,10 @@ export interface WebRawPaperState {
   drafts?: Record<string, string>;
   stars?: number[];
   wrong?: number[];
+  guessed?: number[];
+  resolvedWrong?: number[];
+  reviewDueAt?: number;
+  history?: ExamHistoryItem[];
   startedAt?: number;
   result?: unknown;
 }
@@ -48,6 +52,78 @@ function toIntList(raw: unknown): number[] {
   return [...unique].sort((a, b) => a - b);
 }
 
+function sanitizeWebHistory(raw: unknown): ExamHistoryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, ExamHistoryItem>();
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const score = Number(entry.score);
+    const total = Number(entry.total);
+    const durationSec = Number(entry.durationSec);
+    const date = typeof entry.date === 'string' ? entry.date.trim() : '';
+    if (!Number.isFinite(score) || !Number.isFinite(total) || !Number.isFinite(durationSec) || !date) continue;
+    const rawPredicted = entry.predictedScore !== undefined && entry.predictedScore !== null ? Number(entry.predictedScore) : NaN;
+    const predictedScore = Number.isFinite(rawPredicted) && rawPredicted >= 0 ? Math.round(rawPredicted * 100) / 100 : undefined;
+    const guessedIds = toIntList(entry.guessedIds);
+    const wrongIds = toIntList(entry.wrongIds);
+    let typeStats: Record<string, ExamTypeStat> | undefined;
+    if (isRecord(entry.typeStats)) {
+      const stats: Record<string, ExamTypeStat> = {};
+      for (const [k, v] of Object.entries(entry.typeStats)) {
+        const key = k.trim().slice(0, 32);
+        if (!key || !isRecord(v)) continue;
+        const e = Number(v.earned), t = Number(v.total), c = Number(v.count);
+        if (Number.isFinite(e) && Number.isFinite(t) && Number.isFinite(c)) {
+          stats[key] = { earned: Math.max(0, Math.round(e * 100) / 100), total: Math.max(0, Math.round(t * 100) / 100), count: Math.max(0, Math.round(c)) };
+        }
+      }
+      if (Object.keys(stats).length > 0) typeStats = stats;
+    }
+    let aiDiagnosis: ExamAiDiagnosis | undefined;
+    if (isRecord(entry.aiDiagnosis)) {
+      const summary = typeof entry.aiDiagnosis.summary === 'string' ? entry.aiDiagnosis.summary.trim().slice(0, 600) : '';
+      const actions = Array.isArray(entry.aiDiagnosis.actions)
+        ? entry.aiDiagnosis.actions.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim().slice(0, 240)).slice(0, 6)
+        : [];
+      const traps = Array.isArray(entry.aiDiagnosis.traps)
+        ? entry.aiDiagnosis.traps.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim().slice(0, 240)).slice(0, 6)
+        : [];
+      const generatedAt = typeof entry.aiDiagnosis.generatedAt === 'string' && entry.aiDiagnosis.generatedAt.trim()
+        ? entry.aiDiagnosis.generatedAt.trim().slice(0, 48)
+        : new Date().toISOString();
+      if (summary || actions.length > 0) aiDiagnosis = { summary, actions, traps, generatedAt };
+    }
+    const mode = entry.mode === 'exam' || entry.mode === 'practice' ? entry.mode : undefined;
+    const item: ExamHistoryItem = {
+      score: Math.max(0, score),
+      total: Math.max(0, total),
+      durationSec: Math.max(0, Math.round(durationSec)),
+      date,
+      ...(mode ? { mode } : {}),
+      ...(predictedScore !== undefined ? { predictedScore } : {}),
+      ...(guessedIds.length > 0 ? { guessedIds } : {}),
+      ...(wrongIds.length > 0 ? { wrongIds } : {}),
+      ...(typeStats ? { typeStats } : {}),
+      ...(aiDiagnosis ? { aiDiagnosis } : {}),
+    };
+    const key = `${item.date}|${item.score}|${item.total}|${item.durationSec}`;
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? {
+      score: prev.score,
+      total: prev.total,
+      durationSec: prev.durationSec,
+      date: prev.date,
+      ...((prev.mode ?? item.mode) ? { mode: prev.mode ?? item.mode } : {}),
+      ...((prev.predictedScore ?? item.predictedScore) !== undefined ? { predictedScore: prev.predictedScore ?? item.predictedScore } : {}),
+      ...((prev.guessedIds ?? item.guessedIds)?.length ? { guessedIds: prev.guessedIds ?? item.guessedIds } : {}),
+      ...((prev.wrongIds ?? item.wrongIds)?.length ? { wrongIds: prev.wrongIds ?? item.wrongIds } : {}),
+      ...((prev.typeStats ?? item.typeStats) ? { typeStats: prev.typeStats ?? item.typeStats } : {}),
+      ...((item.aiDiagnosis ?? prev.aiDiagnosis) ? { aiDiagnosis: item.aiDiagnosis ?? prev.aiDiagnosis } : {}),
+    } : item);
+  }
+  return [...byKey.values()].sort((a, b) => (Date.parse(a.date) || 0) - (Date.parse(b.date) || 0)).slice(-50);
+}
+
 function parseLocalJson<T>(raw: string | null): T | null {
   if (!raw) return null;
   try {
@@ -76,12 +152,28 @@ export function webStateJsonToCanonical(
     ...(raw.result !== undefined && raw.result !== null ? { result: raw.result } : {}),
   };
 
+  const wrongIds = toIntList(raw.wrong);
+  const wrongSet = new Set(wrongIds);
+  const guessedIds = raw.guessed !== undefined ? toIntList(raw.guessed) : (base?.guessedIds ?? []);
+  const resolvedWrongIds = (
+    raw.resolvedWrong !== undefined ? toIntList(raw.resolvedWrong) : (base?.resolvedWrongIds ?? [])
+  ).filter((id) => !wrongSet.has(id));
+  const rawDue = typeof raw.reviewDueAt === 'number' && Number.isFinite(raw.reviewDueAt) && raw.reviewDueAt > 0
+    ? Math.floor(raw.reviewDueAt)
+    : base?.reviewDueAt;
+  const history = Array.isArray(raw.history)
+    ? sanitizeWebHistory([...(Array.isArray(base?.history) ? base.history : []), ...raw.history])
+    : (Array.isArray(base?.history) ? base.history : []);
+
   return {
     answers: toStringRecord(raw.practice),
     drafts: toStringRecord(raw.drafts),
     starred: toIntList(raw.stars),
-    wrongIds: toIntList(raw.wrong),
-    history: Array.isArray(base?.history) ? base.history : [],
+    wrongIds,
+    ...(guessedIds.length > 0 ? { guessedIds } : {}),
+    ...(resolvedWrongIds.length > 0 ? { resolvedWrongIds } : {}),
+    ...(rawDue !== undefined && wrongIds.length > 0 ? { reviewDueAt: rawDue } : {}),
+    history,
     ...(base?.lastPracticeQuestionId ? { lastPracticeQuestionId: base.lastPracticeQuestionId } : {}),
     ...(base?.pendingMultipleChoices ? { pendingMultipleChoices: base.pendingMultipleChoices } : {}),
     ...(base?.session ? { session: base.session } : {}),
@@ -110,6 +202,10 @@ export function canonicalToWebStateJson(
     drafts: { ...canonical.drafts },
     stars: [...canonical.starred],
     wrong: [...canonical.wrongIds],
+    ...(canonical.guessedIds?.length ? { guessed: [...canonical.guessedIds] } : {}),
+    ...(canonical.resolvedWrongIds?.length ? { resolvedWrong: [...canonical.resolvedWrongIds] } : {}),
+    ...(canonical.reviewDueAt && canonical.wrongIds.length > 0 ? { reviewDueAt: canonical.reviewDueAt } : {}),
+    ...(canonical.history.length > 0 ? { history: canonical.history } : {}),
     startedAt: webState?.startedAt ?? (typeof existingObj.startedAt === 'number' ? existingObj.startedAt : 0),
     result: webState?.result !== undefined ? webState.result : (existingObj.result ?? null),
   };

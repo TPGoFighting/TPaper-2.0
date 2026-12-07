@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, BookOpen, Camera, ClipboardPaste, FileText, Images, Library, Plus, Search, Sparkles, UploadCloud, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Camera, ClipboardPaste, FileText, Images, Layers, Library, Plus, Search, Sparkles, UploadCloud, X } from 'lucide-react';
 import type { JobStatus, UploadMode } from '@/lib/agent/types';
 import type { MockDifficulty, MockScale, SamplePaper } from '@/lib/sample-papers';
 import { ParsingStageLoader } from './ParsingStageLoader';
+import { RubricFusionModal } from './RubricFusionModal';
 import { pollPaperJob } from './paper-bridge';
 
 const transcribeStages = ['文档摄入', '考点与解析', '交互构建', '质量审计', '发布就绪'];
@@ -84,6 +85,7 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
   const [libraryQuery, setLibraryQuery] = useState('');
   const [selectedExistingId, setSelectedExistingId] = useState('');
   const [runningMock, setRunningMock] = useState(false);
+  const [rubricOpen, setRubricOpen] = useState(false);
 
   const [mode, setMode] = useState<'file' | 'text'>('file');
   const [draft, setDraft] = useState('');
@@ -178,6 +180,36 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
         }
       },
     });
+  }
+
+  function startExternalMockJob(job: { jobId: string; fileName: string }) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setSampleId(undefined);
+    setFileName(job.fileName);
+    setRunningMock(true);
+    setLiveActivity('');
+    setStage(0);
+    setProgress(0);
+    setResult(undefined);
+    setError('');
+    setNeedsUpgrade(false);
+    setView('running');
+    try {
+      sessionStorage.setItem(activeJobStorageKey, JSON.stringify({ jobId: job.jobId, fileName: job.fileName, isMock: true }));
+    } catch {}
+    void pollJobStatus(job.jobId, controller.signal)
+      .catch((failure) => {
+        if (!controller.signal.aborted) {
+          try { sessionStorage.removeItem(activeJobStorageKey); } catch {}
+          setError(failure instanceof Error ? failure.message : '转换任务中断，请重试');
+          setView('error');
+        }
+      })
+      .finally(() => {
+        request.current = null;
+      });
   }
 
   async function uploadChunkedFiles(
@@ -474,6 +506,14 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
                       <span>{label}</span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => setRubricOpen(true)}
+                    className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 transition hover:border-blue-300 hover:bg-blue-50"
+                  >
+                    <Layers className="size-3.5" aria-hidden="true" />
+                    <span>多卷融合</span>
+                  </button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
@@ -767,6 +807,13 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
           </>
         )}
       </div>
+      <RubricFusionModal
+        open={rubricOpen}
+        onClose={() => setRubricOpen(false)}
+        initialPapers={libraryPapers}
+        defaultDifficulty={difficulty}
+        onJobStarted={startExternalMockJob}
+      />
     </div>
   );
 }

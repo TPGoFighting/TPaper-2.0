@@ -31,7 +31,11 @@ export async function sendVerificationOtpEmail({ email, otp, type }: { email: st
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to: [email], subject, html, text }),
-    }).catch(() => { throw new Error('无法连接 Resend 发信服务'); });
+      signal: AbortSignal.timeout(12_000),
+    }).catch((err: unknown) => {
+      const timedOut = err instanceof Error && err.name === 'TimeoutError';
+      throw new Error(timedOut ? '连接 Resend 发信服务超时' : '无法连接 Resend 发信服务');
+    });
     if (!response.ok) throw new Error(`Resend 发信失败（HTTP ${response.status}）`);
     return;
   }

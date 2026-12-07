@@ -16,7 +16,7 @@
 [![Better Auth](https://img.shields.io/badge/Auth-Better_Auth-1D63ED?style=flat-square)](https://www.better-auth.com/)
 [![Mobile App](https://img.shields.io/badge/Mobile-TransPaper--App-1959C8?style=flat-square&logo=expo)](https://github.com/TPGoFighting/TransPaper-App)
 
-[在线体验](https://tpaper.tpgofighting.top) · [移动端仓库](https://github.com/TPGoFighting/TransPaper-App) · [系统架构](./ARCHITECTURE.md) · [快速开始](#-快速开始) · [环境变量](#-环境变量配置)
+[在线体验](https://transpaper.space) · [移动端仓库](https://github.com/TPGoFighting/TransPaper-App) · [系统架构](./ARCHITECTURE.md) · [快速开始](#-快速开始) · [环境变量](#-环境变量配置)
 
 </div>
 
@@ -26,7 +26,7 @@
 
 | 仓库 | 定位 | 线上入口 / 链接 |
 | :--- | :--- | :--- |
-| **TPaper-2.0** *(本仓库)* | Next.js 15 Web 前台、AI 制卷/模拟出卷流水线、Better Auth 鉴权、SQLite 账本、后台 `/admin` 与自托管 Expo OTA 分发中心 | [github.com/TPGoFighting/TPaper-2.0](https://github.com/TPGoFighting/TPaper-2.0) · [线上站](https://tpaper.tpgofighting.top) |
+| **TPaper-2.0** *(本仓库)* | Next.js 15 Web 前台、AI 制卷/模拟出卷流水线、Better Auth 鉴权、SQLite 账本、后台 `/admin` 与自托管 Expo OTA 分发中心 | [github.com/TPGoFighting/TPaper-2.0](https://github.com/TPGoFighting/TPaper-2.0) · [线上站](https://transpaper.space) |
 | **TransPaper-App** | Expo SDK 58 + React Native 0.88 原生客户端（iOS / Android），支持竖屏滑屏刷题、离线缓存、双向进度同步与热更新 | [github.com/TPGoFighting/TransPaper-App](https://github.com/TPGoFighting/TransPaper-App) |
 
 ---
@@ -193,7 +193,7 @@ node -r sucrase/register --test \
 npm run build
 
 # 线上冒烟校验（Canary E2E）
-node scripts/canary-e2e.mjs --url https://tpaper.tpgofighting.top --cookie "<session_cookie>"
+node scripts/canary-e2e.mjs --url https://transpaper.space --cookie "<session_cookie>"
 ```
 
 ---

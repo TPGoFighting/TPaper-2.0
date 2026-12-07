@@ -17,11 +17,20 @@ interface PaperViewerProps {
 
 const actionClass = 'inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] px-2 text-xs font-semibold hover:bg-[#EFF6FF] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#2563EB] sm:gap-1.5 sm:px-2.5';
 
-function restoreFrameState(frame: HTMLIFrameElement | null, storageKey: string) {
+function isWrongOnlyRequested(): boolean {
+  try {
+    return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('wrongOnly') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function restoreFrameState(frame: HTMLIFrameElement | null, storageKey: string, wrongOnly = false) {
   try {
     frame?.contentWindow?.postMessage({
       type: 'TPAPER_RESTORE_STATE',
       value: localStorage.getItem(storageKey),
+      ...(wrongOnly ? { wrongOnly: true } : {}),
     }, '*');
   } catch {}
 }
@@ -52,11 +61,13 @@ export function PaperViewer({ paper: initialPaper, customHtml: initialCustomHtml
 
   useEffect(() => {
     const controller = new AbortController();
+    const wrongOnly = isWrongOnlyRequested();
     const syncController = createWebPaperSyncController(paper.id, storageKey, (hydratedJson) => {
       try {
         frameRef.current?.contentWindow?.postMessage({
           type: 'TPAPER_RESTORE_STATE',
           value: hydratedJson,
+          ...(wrongOnly ? { wrongOnly: true } : {}),
         }, '*');
       } catch {}
     });
@@ -66,7 +77,7 @@ export function PaperViewer({ paper: initialPaper, customHtml: initialCustomHtml
       if (!frame || event.source !== frame || event.origin !== 'null') return;
       const message = event.data;
       if (message?.type === 'TPAPER_READY') {
-        restoreFrameState(frameRef.current, storageKey);
+        restoreFrameState(frameRef.current, storageKey, wrongOnly);
         void syncController.hydrate();
       } else if (message?.type === 'TPAPER_SAVE_STATE' && typeof message.value === 'string') {
         syncController.saveLocalAndScheduleSync(message.value);
@@ -78,7 +89,7 @@ export function PaperViewer({ paper: initialPaper, customHtml: initialCustomHtml
     const handlePageHide = () => syncController.flush();
     window.addEventListener('message', handleMessage);
     window.addEventListener('pagehide', handlePageHide);
-    restoreFrameState(frameRef.current, storageKey);
+    restoreFrameState(frameRef.current, storageKey, wrongOnly);
     void syncController.hydrate();
     return () => {
       controller.abort();

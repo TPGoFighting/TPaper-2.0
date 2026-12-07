@@ -3,7 +3,20 @@ import { betterAuth } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins';
 import { db } from './db';
+import { getAuthEnv, getPublicOrigin } from './env';
 import { isEmailDeliveryConfigured, sendVerificationOtpEmail } from './mailer';
+
+const authBaseUrl = getAuthEnv().baseUrl;
+const trustedOrigins = [...new Set([
+  'tpaper://',
+  authBaseUrl,
+  getPublicOrigin(),
+  'https://transpaper.space',
+  'https://tpaper.tpgofighting.top',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'exp://',
+].filter(Boolean))];
 
 const authSecret = process.env.BETTER_AUTH_SECRET;
 const githubId = process.env.GITHUB_CLIENT_ID;
@@ -42,7 +55,7 @@ const requireEmailVerification = isEmailDeliveryConfigured();
 
 export const auth = betterAuth({
   database: db,
-  baseURL: process.env.BETTER_AUTH_URL || 'https://tpaper.tpgofighting.top',
+  baseURL: authBaseUrl,
   secret: authSecret || 'tpaper-dev-fallback-secret-change-in-prod-32chars',
   // A public development secret cannot establish ownership of an email address.
   disabledPaths: authSecret ? [] : ['/verify-email'],
@@ -78,7 +91,8 @@ export const auth = betterAuth({
       if (!isEmailDeliveryConfigured()) {
         throw new APIError('SERVICE_UNAVAILABLE', { message: '尚未配置邮件验证码发信服务' });
       }
-      await sendVerificationOtpEmail({ email, otp, type }).catch(() => {
+      await sendVerificationOtpEmail({ email, otp, type }).catch((err) => {
+        console.error('[auth-otp] email delivery failed:', err instanceof Error ? err.message : 'unknown');
         throw new APIError('BAD_GATEWAY', { message: '验证码发送失败，请稍后重试' });
       });
     },
@@ -102,7 +116,7 @@ export const auth = betterAuth({
       };
     }),
   },
-  trustedOrigins: ['tpaper://', 'https://tpaper.tpgofighting.top', 'http://localhost:3000', 'http://127.0.0.1:3000', 'exp://'],
+  trustedOrigins,
   databaseHooks: {
     user: {
       create: {
