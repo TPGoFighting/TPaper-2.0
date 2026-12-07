@@ -1,20 +1,20 @@
 export function getLatestAppRelease() {
   return {
-    latestVersion: process.env.TPAPER_LATEST_VERSION?.trim() || '1.4.0',
-    runtimeVersion: process.env.TPAPER_LATEST_RUNTIME_VERSION?.trim() || '1.4.0',
-    versionCode: Number(process.env.TPAPER_LATEST_VERSION_CODE || 6) || 6,
-    apkUrl: process.env.TPAPER_LATEST_APK_URL?.trim() || 'https://github.com/TPGoFighting/TransPaper-App/releases/download/v1.4.0/TransPaper-v1.4.0-release.apk',
-    releasePageUrl: process.env.TPAPER_LATEST_RELEASE_URL?.trim() || 'https://github.com/TPGoFighting/TransPaper-App/releases/tag/v1.4.0',
+    latestVersion: process.env.TPAPER_LATEST_VERSION?.trim() || '1.5.0',
+    runtimeVersion: process.env.TPAPER_LATEST_RUNTIME_VERSION?.trim() || '1.5.0',
+    versionCode: Number(process.env.TPAPER_LATEST_VERSION_CODE || 7) || 7,
+    apkUrl: process.env.TPAPER_LATEST_APK_URL?.trim() || 'https://github.com/TPGoFighting/TransPaper-App/releases/download/v1.5.0/TransPaper-v1.5.0-release.apk',
+    releasePageUrl: process.env.TPAPER_LATEST_RELEASE_URL?.trim() || 'https://github.com/TPGoFighting/TransPaper-App/releases/tag/v1.5.0',
     repoUrl: 'https://github.com/TPGoFighting/TransPaper-App',
-    apkFileName: 'TransPaper-v1.4.0-release.apk',
-    apkSize: '110.2 MB',
-    apkSha256: 'c6f36e323c1bc08a802971ee1a88c46969793dfa9285be8f63a3c523ae3353cb',
+    apkFileName: 'TransPaper-v1.5.0-release.apk',
+    apkSize: '110.4 MB',
+    apkSha256: 'a5bd6c4b8c40e2861b00bbda1b120c9c8ab0c89c3ddb0d194916bc3184e7e92e',
     minAndroid: 'Android 7.0+',
     releaseNotes: [
-      '界面与动效全面升级：焕新工作台与 3D TP 吉祥物解析动效，新增字体大小与默认字体设置',
-      '题型自适应与三色手写批注：附带橘/蓝/红三色批注、错题本/收藏夹中心、模拟考倒计时与离线试卷库',
-      '代码展示重构：选择题与答案代码块默认自动折行并配行号槽、横滑切换与全屏阅读器',
-      '多选上传与自定义模拟卷：导入文件、拍照与相册均支持多选；模拟卷支持「与原卷一致 / 按资料规定 / 自定义」命题标准',
+      '服务与热更新域名迁移至 transpaper.space，支持跨端云同步答题进度、错题与收藏',
+      '新增交卷前盲猜预估分（提交锁定）、单题「蒙的」标记、即时诊断报告与按需 AI 深度诊断',
+      '错题本升级为可清零弱项工作台：重做答对自动封堵归档，支持 T+3 天本地复盘提醒与连续 3 次低分题型预警',
+      '新增 9:16 瓷白成绩诊断战报卡一键分享，以及 2–5 卷多卷考情 Rubric 融合预测卷',
     ],
   };
 }
