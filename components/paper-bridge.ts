@@ -32,6 +32,58 @@ export async function handleGradeBridgeRequest(
   }
 }
 
+const SAFE_BRIDGE_ID = /^[a-zA-Z0-9._-]{1,128}$/;
+
+export function isSafePaperRouteId(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_BRIDGE_ID.test(value);
+}
+
+export async function handleApiBridgeRequest(
+  frame: Window,
+  message: { id: number; action?: unknown; payload?: unknown },
+  signal: AbortSignal,
+) {
+  let ok = false;
+  let status = 0;
+  let data: unknown = { success: false, error: '请求不受支持' };
+  try {
+    let response: Response | null = null;
+    if (message.action === 'diagnose') {
+      response = await fetch('/api/papers/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message.payload ?? {}),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      });
+    } else if (message.action === 'mock') {
+      response = await fetch('/api/papers/mock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message.payload ?? {}),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      });
+    } else if (message.action === 'status') {
+      const jobId = (message.payload as { jobId?: unknown } | null)?.jobId;
+      if (isSafePaperRouteId(jobId)) {
+        response = await fetch(`/api/papers/status/${encodeURIComponent(jobId)}`, {
+          cache: 'no-store',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+        });
+      }
+    }
+    if (response) {
+      ok = response.ok;
+      status = response.status;
+      data = await response.json().catch(() => ({ success: false, error: '服务返回格式异常' }));
+    }
+  } catch {
+    data = { success: false, error: '服务暂时不可用，请稍后重试' };
+  }
+  if (!signal.aborted) {
+    frame.postMessage({ type: 'TPAPER_API_RESULT', id: message.id, ok, status, data }, '*');
+  }
+}
+
 export function downloadHtmlArtifact(html: string, filename: string) {
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
   const link = document.createElement('a');

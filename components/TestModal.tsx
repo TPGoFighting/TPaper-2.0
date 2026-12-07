@@ -7,7 +7,7 @@ import { generateStandaloneTestHtml } from '@/lib/html-generator';
 import { createWebPaperSyncController } from '@/lib/web-progress-bridge';
 import { SAMPLE_PAPERS } from '@/lib/sample-papers';
 import type { SamplePaper } from '@/lib/sample-papers';
-import { downloadHtmlArtifact, handleGradeBridgeRequest } from './paper-bridge';
+import { downloadHtmlArtifact, handleApiBridgeRequest, handleGradeBridgeRequest, isSafePaperRouteId } from './paper-bridge';
 
 interface TestModalProps {
   paperId: string;
@@ -137,6 +137,12 @@ export function TestModal({ paperId, customPaper, onClose }: TestModalProps) {
         setProgress({ answered, percent: total ? Math.round(answered / total * 100) : 0 });
       } else if (data?.type === 'TPAPER_GRADE_REQUEST' && typeof data.id === 'number') {
         await handleGradeBridgeRequest(frame, data, controller.signal);
+      } else if (data?.type === 'TPAPER_API_REQUEST' && typeof data.id === 'number') {
+        await handleApiBridgeRequest(frame, data, controller.signal);
+      } else if (data?.type === 'TPAPER_NAVIGATE_PAPER' && isSafePaperRouteId(data.paperId)) {
+        window.location.assign(`/p/${encodeURIComponent(data.paperId)}`);
+      } else if (data?.type === 'TPAPER_NAVIGATE_HOME') {
+        onClose();
       } else if (data?.type === 'TPAPER_SUBMIT' && !reduced) {
         void import('canvas-confetti').then(({ default: confetti }) => {
           if (dialogRef.current?.open) {

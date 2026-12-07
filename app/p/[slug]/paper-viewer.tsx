@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import type { MockDifficulty, MockScale, SamplePaper } from '@/lib/sample-papers';
 import { generateStandaloneTestHtml } from '@/lib/html-generator';
 import { createWebPaperSyncController } from '@/lib/web-progress-bridge';
-import { downloadHtmlArtifact, handleGradeBridgeRequest, pollPaperJob } from '@/components/paper-bridge';
+import { downloadHtmlArtifact, handleApiBridgeRequest, handleGradeBridgeRequest, isSafePaperRouteId, pollPaperJob } from '@/components/paper-bridge';
 import { ParsingStageLoader } from '@/components/ParsingStageLoader';
 import { ArrowLeft, Copy, Download, Sparkles, X } from 'lucide-react';
 
@@ -83,6 +83,12 @@ export function PaperViewer({ paper: initialPaper, customHtml: initialCustomHtml
         syncController.saveLocalAndScheduleSync(message.value);
       } else if (message?.type === 'TPAPER_GRADE_REQUEST' && typeof message.id === 'number') {
         await handleGradeBridgeRequest(frame, message, controller.signal);
+      } else if (message?.type === 'TPAPER_API_REQUEST' && typeof message.id === 'number') {
+        await handleApiBridgeRequest(frame, message, controller.signal);
+      } else if (message?.type === 'TPAPER_NAVIGATE_PAPER' && isSafePaperRouteId(message.paperId)) {
+        router.push(`/p/${encodeURIComponent(message.paperId)}`);
+      } else if (message?.type === 'TPAPER_NAVIGATE_HOME') {
+        router.push('/');
       }
     };
 

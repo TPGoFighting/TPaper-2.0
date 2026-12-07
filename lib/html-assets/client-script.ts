@@ -171,6 +171,7 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
     }
 
     const pendingGrades = new Map();
+    const pendingApiCalls = new Map();
     let nextGradeId = 0;
     if (useViewerBridge) {
       window.addEventListener('message', event => {
@@ -184,6 +185,32 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
           applyPendingWrongOnly();
         }
         if (event.data?.type === 'TPAPER_GRADE_RESULT') pendingGrades.get(event.data.id)?.(event.data.result);
+        if (event.data?.type === 'TPAPER_API_RESULT') pendingApiCalls.get(event.data.id)?.(event.data);
+      });
+    }
+
+    function callApiViaViewer(action, payload, signal) {
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+        const id = ++nextGradeId;
+        const onAbort = () => {
+          clearTimeout(timeout);
+          pendingApiCalls.delete(id);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const timeout = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          pendingApiCalls.delete(id);
+          reject(new Error('服务暂时不可用，请稍后重试'));
+        }, 45000);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        pendingApiCalls.set(id, result => {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', onAbort);
+          pendingApiCalls.delete(id);
+          resolve({ ok: Boolean(result?.ok), status: Number(result?.status) || 0, data: result?.data ?? null });
+        });
+        notifyParent('TPAPER_API_REQUEST', { id, action, payload });
       });
     }
 
@@ -1353,8 +1380,8 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
       if (diagnoseBusy) return;
       const entry = state.history[historyIndex];
       if (!entry) return;
-      const url = resolveApiUrl('/api/papers/diagnose');
-      if (!url) {
+      const url = useViewerBridge ? null : resolveApiUrl('/api/papers/diagnose');
+      if (!useViewerBridge && !url) {
         statusNode.hidden = false;
         statusNode.className = 'diag-status is-error';
         statusNode.textContent = offlineNotice(' AI 深度诊断');
@@ -1365,43 +1392,53 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
       btn.textContent = '诊断中…';
       statusNode.hidden = true;
       try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            paperId: paperData.id,
-            paperTitle: String(paperData.title || paperData.id || '试卷').trim(),
-            ...(paperData.subject ? { subject: String(paperData.subject) } : {}),
-            score: entry.score,
-            total: entry.total,
-            ...(typeof entry.predictedScore === 'number' ? { predictedScore: entry.predictedScore } : {}),
-            durationSec: entry.durationSec,
-            ...(entry.typeStats ? { typeStats: entry.typeStats } : {}),
-            wrongItems: detail.wrongList.map(item => ({
+        const bodyPayload = {
+          paperId: paperData.id,
+          paperTitle: String(paperData.title || paperData.id || '试卷').trim(),
+          ...(paperData.subject ? { subject: String(paperData.subject) } : {}),
+          score: entry.score,
+          total: entry.total,
+          ...(typeof entry.predictedScore === 'number' ? { predictedScore: entry.predictedScore } : {}),
+          durationSec: entry.durationSec,
+          ...(entry.typeStats ? { typeStats: entry.typeStats } : {}),
+          wrongItems: detail.wrongList.map(item => ({
+            id: item.id,
+            type: item.type || 'single-choice',
+            ...(item.section ? { section: item.section } : {}),
+            question: item.question.trim() || ('第 ' + (item.index + 1) + ' 题'),
+            ...(item.userAnswer ? { userAnswer: item.userAnswer } : {}),
+            ...(item.correctAnswer ? { correctAnswer: item.correctAnswer } : {}),
+            points: item.points,
+            earned: item.earned,
+            ...(item.traps.length ? { traps: item.traps } : {})
+          })),
+          ...(detail.luckyList.length ? {
+            guessedCorrectItems: detail.luckyList.map(item => ({
               id: item.id,
               type: item.type || 'single-choice',
               ...(item.section ? { section: item.section } : {}),
               question: item.question.trim() || ('第 ' + (item.index + 1) + ' 题'),
-              ...(item.userAnswer ? { userAnswer: item.userAnswer } : {}),
-              ...(item.correctAnswer ? { correctAnswer: item.correctAnswer } : {}),
-              points: item.points,
-              earned: item.earned,
               ...(item.traps.length ? { traps: item.traps } : {})
-            })),
-            ...(detail.luckyList.length ? {
-              guessedCorrectItems: detail.luckyList.map(item => ({
-                id: item.id,
-                type: item.type || 'single-choice',
-                ...(item.section ? { section: item.section } : {}),
-                question: item.question.trim() || ('第 ' + (item.index + 1) + ' 题'),
-                ...(item.traps.length ? { traps: item.traps } : {})
-              }))
-            } : {})
-          }),
-          signal: AbortSignal.timeout(45000)
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.success || !data?.diagnosis) {
+            }))
+          } : {})
+        };
+        let ok = false;
+        let data = null;
+        if (useViewerBridge) {
+          const bridged = await callApiViaViewer('diagnose', bodyPayload);
+          ok = bridged.ok;
+          data = bridged.data;
+        } else {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bodyPayload),
+            signal: AbortSignal.timeout(45000)
+          });
+          ok = res.ok;
+          data = await res.json().catch(() => null);
+        }
+        if (!ok || !data?.success || !data?.diagnosis) {
           throw new Error(data?.error || 'AI 诊断服务暂时不可用');
         }
         const target = state.history[historyIndex];
@@ -1427,8 +1464,8 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
     }
 
     async function triggerWrongVariantMock(wrongIds, btn, statusNode) {
-      const mockUrl = resolveApiUrl('/api/papers/mock');
-      if (!mockUrl) {
+      const mockUrl = useViewerBridge ? null : resolveApiUrl('/api/papers/mock');
+      if (!useViewerBridge && !mockUrl) {
         statusNode.hidden = false;
         statusNode.className = 'diag-status is-error';
         statusNode.textContent = offlineNotice('错题变式卷生成');
@@ -1442,37 +1479,64 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
       statusNode.hidden = false;
       statusNode.className = 'diag-status';
       statusNode.textContent = '正在创建错题变式卷任务…';
+      const makeNavAction = (label, href, onBridge) => {
+        if (useViewerBridge) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn-link';
+          b.style.cssText = 'border:0;background:none;padding:0;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;text-decoration:underline;';
+          b.textContent = label;
+          b.addEventListener('click', onBridge);
+          return b;
+        }
+        const a = document.createElement('a');
+        a.href = href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = label;
+        return a;
+      };
       try {
-        const res = await fetch(mockUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sourcePaperId: paperData.id,
-            wrongQuestionIds: wrongIds
-          }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)])
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.success || !data?.jobId) {
+        const mockPayload = { sourcePaperId: paperData.id, wrongQuestionIds: wrongIds };
+        let ok = false;
+        let data = null;
+        if (useViewerBridge) {
+          const bridged = await callApiViaViewer('mock', mockPayload, controller.signal);
+          ok = bridged.ok;
+          data = bridged.data;
+        } else {
+          const res = await fetch(mockUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(mockPayload),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)])
+          });
+          ok = res.ok;
+          data = await res.json().catch(() => null);
+        }
+        if (!ok || !data?.success || !data?.jobId) {
           throw new Error(data?.error || '启动错题变式卷失败');
         }
         const jobId = data.jobId;
         btn.textContent = '生成中…';
         statusNode.replaceChildren(document.createTextNode('已提交任务，正在生成… '));
-        const homeLink = document.createElement('a');
-        homeLink.href = resolveApiUrl('/') || '/';
-        homeLink.target = '_blank';
-        homeLink.rel = 'noopener noreferrer';
-        homeLink.textContent = '返回首页查看';
+        const homeLink = makeNavAction('返回首页查看', resolveApiUrl('/') || '/', () => notifyParent('TPAPER_NAVIGATE_HOME'));
         statusNode.append(homeLink);
 
-        const statusUrl = resolveApiUrl('/api/papers/status/' + encodeURIComponent(jobId));
+        const statusUrl = useViewerBridge ? null : resolveApiUrl('/api/papers/status/' + encodeURIComponent(jobId));
         for (let i = 0; i < 120 && !controller.signal.aborted; i++) {
           await new Promise(r => setTimeout(r, 2500));
           if (controller.signal.aborted) return;
-          const pollRes = await fetch(statusUrl, { cache: 'no-store', signal: controller.signal }).catch(() => null);
-          if (!pollRes || !pollRes.ok) continue;
-          const pollData = await pollRes.json().catch(() => null);
+          let pollData = null;
+          if (useViewerBridge) {
+            const bridged = await callApiViaViewer('status', { jobId }, controller.signal).catch(() => null);
+            if (!bridged || !bridged.ok) continue;
+            pollData = bridged.data;
+          } else {
+            const pollRes = await fetch(statusUrl, { cache: 'no-store', signal: controller.signal }).catch(() => null);
+            if (!pollRes || !pollRes.ok) continue;
+            pollData = await pollRes.json().catch(() => null);
+          }
           const job = pollData?.job;
           if (!job) continue;
           if (job.status === 'failed') throw new Error(job.error || '变式卷生成失败');
@@ -1481,11 +1545,11 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
             btn.disabled = false;
             btn.textContent = '一键出错题变式卷';
             statusNode.replaceChildren(document.createTextNode('错题变式卷已就绪 · '));
-            const openLink = document.createElement('a');
-            openLink.href = resolveApiUrl('/p/' + encodeURIComponent(newId)) || ('/p/' + encodeURIComponent(newId));
-            openLink.target = '_blank';
-            openLink.rel = 'noopener noreferrer';
-            openLink.textContent = '立即打开作答';
+            const openLink = makeNavAction(
+              '立即打开作答',
+              resolveApiUrl('/p/' + encodeURIComponent(newId)) || ('/p/' + encodeURIComponent(newId)),
+              () => notifyParent('TPAPER_NAVIGATE_PAPER', { paperId: newId })
+            );
             statusNode.append(openLink);
             return;
           }
