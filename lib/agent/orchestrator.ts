@@ -1028,6 +1028,7 @@ export async function runGenerationPipeline(jobId: string): Promise<GenerationJo
 
     const engine = isSampleRequest ? 'sample' : uploadEngine();
     job.engine = engine;
+    const ownedHash = (hash: string) => job.ownerId ? `${job.ownerId}:${hash}` : hash;
     const contentHash = (() => {
       if (isSampleRequest || isMockMode) return undefined;
       let baseHash: string | undefined;
@@ -1043,10 +1044,14 @@ export async function runGenerationPipeline(jobId: string): Promise<GenerationJo
         baseHash = createHash('sha256').update(content).digest('hex');
       }
       if (!baseHash) return undefined;
-      return job.ownerId ? `${job.ownerId}:${baseHash}` : baseHash;
+      return ownedHash(baseHash);
     })();
     if (!isMockMode && !job.force && contentHash) {
-      const cachedPaper = lookupUploadedPaper(contentHash);
+      let cachedPaper = lookupUploadedPaper(contentHash);
+      if (!cachedPaper && job.sourceFiles?.length === 1 && content?.length) {
+        // Earlier single-file chunk uploads were indexed by content alone.
+        cachedPaper = lookupUploadedPaper(ownedHash(createHash('sha256').update(content).digest('hex')));
+      }
       if (cachedPaper) {
         job.paperId = cachedPaper.id;
         job.hasCustomHtml = getPaperHtmlById(cachedPaper.id) !== undefined;

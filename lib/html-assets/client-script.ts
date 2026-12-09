@@ -220,7 +220,7 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
         const timeout = setTimeout(() => {
           pendingGrades.delete(id);
           reject(new Error('评分服务暂时不可用，请稍后重试'));
-        }, 45000);
+        }, 275000);
         pendingGrades.set(id, result => {
           clearTimeout(timeout);
           pendingGrades.delete(id);
@@ -612,7 +612,7 @@ __TP_BILINGUAL_RESTORE_LANG__      } catch {}
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(45000)
+        signal: AbortSignal.timeout(135000)
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success || !data.grade) throw new Error(data.error || '大模型评分失败');

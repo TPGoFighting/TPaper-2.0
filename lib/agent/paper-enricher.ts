@@ -148,7 +148,7 @@ export async function enrichPaperExplanations(
       latestHtml = html;
       await onEnriched(updated, html);
     }
-    async function enrichBatch(batch: Question[], attemptModel = model, attemptTimeoutMs?: number) {
+    async function enrichBatch(batch: Question[], attemptModel = model, attemptTimeoutMs?: number, retryHint = '') {
       const { questions, passages } = answerContext(batch, paper.passages);
       const translateToZh = !isEnglishExam(paper) && batch.some((q) =>
         needsChineseTranslation(q.question) || q.options?.some((opt) => needsChineseTranslation(opt.text))
@@ -157,7 +157,7 @@ export async function enrichPaperExplanations(
         ? '\n当前试卷为非英语科目的英文试卷：对英文题干和英文选项，请在对应 item 中额外返回 "questionZh"（准确流畅的中文翻译，保留代码块与 $...$ 公式）和 "optionsZh"（[{"key":"A","text":"中文译文"}] 数组；若选项仅为代码、数字或专有名词无需翻译则省略该项）。'
         : '';
       const { items } = await callAntigravityMessages({
-        system: PHASE_TWO_PROMPT + '\nanswerFromSource 为 true 时，逐字保留提供的 correctAnswer 并据此解释。' + translationRule,
+        system: PHASE_TWO_PROMPT + '\nanswerFromSource 为 true 时，逐字保留提供的 correctAnswer 并据此解释。' + translationRule + retryHint,
         messages: [{ role: 'user', content: withoutEmoji(JSON.stringify({ questions, passages })) }],
         model: attemptModel,
         fallbackModel,
@@ -251,13 +251,15 @@ export async function enrichPaperExplanations(
     }
 
     async function enrichQuestion(question: Question) {
-      const retryModel = strict && fallbackModel && fallbackModel !== model ? fallbackModel : undefined;
       try {
         return await enrichBatch([question]);
       } catch (error) {
-        if (retryModel) {
+        if (strict) {
           try {
-            return await enrichBatch([question], retryModel, Math.max(configuredApiTimeout(), 60_000));
+            return await enrichBatch(
+              [question], fallbackModel || model, Math.max(configuredApiTimeout(), 60_000),
+              '\n重试要求：必须完整输出【考查知识点】【逐步推理】【常见错误】【结论】，每节都要有实质内容，逐步推理需包含完整推导和验算，并达到题型的深度与字数要求。',
+            );
           } catch (retryError) {
             console.warn(`Antigravity API 深度解析更新失败（${paper.id}，第 ${question.id} 题）:`, retryError);
             return undefined;

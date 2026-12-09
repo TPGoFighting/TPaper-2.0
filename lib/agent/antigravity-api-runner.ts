@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { withoutEmoji } from '../emoji';
 import { extractJsonFromMarkdown } from '../llm/client';
 import type { Question, SamplePaper } from '../types/paper';
 import { extractHtmlDocumentText } from './document-intake';
+import { isImageExtension, normalizeImageForLlm, resolveUploadFileName } from './file-type';
 import type { UploadedSourceFile } from './types';
 import * as antigravityRunner from './antigravity-runner';
 import {
@@ -46,7 +47,6 @@ import {
   useOpenAiProtocol,
   type ApiMessage,
   type ContentBlock,
-  type ImageMediaType,
   type ReasoningEffort,
 } from './llm-transport';
 import {
@@ -135,11 +135,17 @@ function textBatches(text: string): ExtractionBatch[] {
   return chunkTextByLimit(text, chunkSize).map(textBatch);
 }
 
-async function preprocess(fileName: string, rawContent: string | Buffer | Uint8Array): Promise<ExtractionBatch[]> {
-  const ext = extname(fileName).toLowerCase();
+async function preprocess(
+  fileName: string,
+  rawContent: string | Buffer | Uint8Array,
+  mimeType?: string,
+): Promise<ExtractionBatch[]> {
+  const { ext } = resolveUploadFileName(fileName, rawContent, mimeType);
   const bytes = Buffer.isBuffer(rawContent) ? rawContent : Buffer.from(rawContent);
-  const mediaType = IMAGE_MEDIA_TYPES[ext];
-  if (mediaType) return [{ content: [imageBlock(bytes, mediaType)] }];
+  if (isImageExtension(ext)) {
+    const normalized = await normalizeImageForLlm(bytes, ext);
+    return [{ content: [imageBlock(normalized.bytes, normalized.mediaType)] }];
+  }
   if (ext === '.txt' || ext === '.md') return textBatches(withoutEmoji(bytes.toString('utf8')));
   if (ext === '.html' || ext === '.htm') return textBatches(withoutEmoji(extractHtmlDocumentText(bytes.toString('utf8'))));
   if (ext !== '.pdf' && ext !== '.docx') throw new Error(`Antigravity API 不支持此文件类型：${ext || '无扩展名'}`);
@@ -340,14 +346,14 @@ async function preprocessMultiple(sourceFiles: UploadedSourceFile[]): Promise<Ex
   };
 
   for (const file of sourceFiles) {
-    const ext = extname(file.fileName).toLowerCase();
-    const mediaType = IMAGE_MEDIA_TYPES[ext];
-    if (mediaType) {
+    const { fileName, ext } = resolveUploadFileName(file.fileName, file.content, file.mimeType);
+    if (isImageExtension(ext)) {
       if (imageCount >= 32) {
         throw new Error('单次最多识别 32 张图片或扫描页');
       }
       const bytes = Buffer.isBuffer(file.content) ? file.content : Buffer.from(file.content);
-      pendingImages.push({ fileName: file.fileName, block: imageBlock(bytes, mediaType) });
+      const normalized = await normalizeImageForLlm(bytes, ext);
+      pendingImages.push({ fileName, block: imageBlock(normalized.bytes, normalized.mediaType) });
       imageCount++;
       continue;
     }
@@ -356,7 +362,7 @@ async function preprocessMultiple(sourceFiles: UploadedSourceFile[]): Promise<Ex
     const release = ext === '.pdf' ? await acquirePdfSlot() : undefined;
     let fileBatches: ExtractionBatch[];
     try {
-      fileBatches = await preprocess(file.fileName, file.content);
+      fileBatches = await preprocess(fileName, file.content, file.mimeType);
     } finally {
       release?.();
     }
@@ -368,7 +374,7 @@ async function preprocessMultiple(sourceFiles: UploadedSourceFile[]): Promise<Ex
       imageCount += batchImages;
       batches.push({
         ...batch,
-        content: [{ type: 'text', text: `来源文件：${withoutEmoji(basename(file.fileName))}` }, ...batch.content],
+        content: [{ type: 'text', text: `来源文件：${withoutEmoji(basename(fileName))}` }, ...batch.content],
       });
     }
   }
@@ -407,9 +413,11 @@ export async function extractAntigravityApiManifest({
   } else {
     const targetName = effectiveFiles?.[0]?.fileName ?? fileName;
     const targetContent = effectiveFiles?.[0]?.content ?? rawContent!;
-    const release = extname(targetName).toLowerCase() === '.pdf' ? await acquirePdfSlot() : undefined;
+    const mimeType = effectiveFiles?.[0]?.mimeType;
+    const { ext } = resolveUploadFileName(targetName, targetContent, mimeType);
+    const release = ext === '.pdf' ? await acquirePdfSlot() : undefined;
     try {
-      batches = await preprocess(targetName, targetContent);
+      batches = await preprocess(targetName, targetContent, mimeType);
     } finally {
       release?.();
     }

@@ -237,6 +237,7 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
               chunkIndex: index,
               totalChunks,
               dataBase64: bytesToBase64(slice),
+              ...(effectiveMode !== 'transcribe' ? { mode: effectiveMode } : {}),
             }),
             signal,
           });

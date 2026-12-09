@@ -1,8 +1,8 @@
 import { getLlmEnv } from '../env';
 import { QUESTION_TYPE_ORDER } from '../exam-report';
-import { callQwenLLM } from '../llm/client';
+import { callQwenLLM, extractJsonFromMarkdown } from '../llm/client';
 import type { Paper } from '../types/paper';
-import { callAntigravityMessages } from './llm-transport';
+import { callAntigravityMessages, isAntigravityApiEngineEnabled } from './llm-transport';
 import { allocateRubricShares } from './mock-options';
 import type { ExamRubric } from './types';
 
@@ -125,24 +125,41 @@ export async function requestExamJson(
   const env = getLlmEnv();
   if (!env.qwenApiKey && !env.antigravityApiKey) return undefined;
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let content: string;
   try {
-    const user = { role: 'user' as const, content: JSON.stringify(payload) };
-    const maxTokens = 1200;
-    const deadline = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), timeoutMs);
-    });
-    const request = env.qwenApiKey
-      ? callQwenLLM([{ role: 'system', content: system }, user], { timeoutMs, maxTokens, jsonMode: true })
-        .then((raw): unknown => JSON.parse(raw))
-      : callAntigravityMessages({ system, messages: [user], timeoutMs, maxTokens,
-        model: env.antigravityModel, fallbackModel: env.antigravityModel });
-    return await Promise.race([request, deadline]);
+    content = JSON.stringify(payload);
   } catch {
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
+  const user = { role: 'user' as const, content };
+  const maxTokens = 1200;
+  const antigravity = () => callAntigravityMessages({
+    system, messages: [user], timeoutMs, maxTokens,
+    model: env.antigravityModel, fallbackModel: env.antigravityModel,
+  });
+  const qwen = () => callQwenLLM(
+    [{ role: 'system', content: system }, user], { timeoutMs, maxTokens, jsonMode: true },
+  ).then(extractJsonFromMarkdown<unknown>);
+  const antigravityFirst = env.antigravityApiKey && (isAntigravityApiEngineEnabled() || !env.qwenApiKey);
+  const providers = antigravityFirst ? [antigravity, env.qwenApiKey ? qwen : undefined]
+    : [qwen, env.antigravityApiKey ? antigravity : undefined];
+
+  for (const request of providers) {
+    if (!request) continue;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      });
+      const result = await Promise.race([request(), deadline]);
+      if (result && typeof result === 'object' && !Array.isArray(result)) return result;
+    } catch {
+      // Try the other provider before returning the heuristic fallback.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return undefined;
 }
 
 function refinedLines(raw: unknown, min: number, max: number, limit: number): string[] | undefined {

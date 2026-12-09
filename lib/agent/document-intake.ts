@@ -1,4 +1,10 @@
-import { DocumentPackage, UploadedSourceFile } from './types';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isImageExtension, isTextExtension, normalizeImageForLlm, resolveUploadFileName } from './file-type';
+import { acquirePdfSlot } from './llm-transport';
+import { extractAntigravityDocxText, renderAntigravityPdfPages } from './paper-extract-utils';
+import type { DocumentPackage, UploadedSourceFile } from './types';
 
 interface PdfParser {
   getText: (options?: Record<string, unknown>) => Promise<{
@@ -148,9 +154,9 @@ export async function intakeDocuments(
   files: UploadedSourceFile[],
 ): Promise<DocumentPackage> {
   if (!files.length) return intakeDocument(fileName);
-  if (files.length === 1) return intakeDocument(files[0].fileName, files[0].content);
+  if (files.length === 1) return intakeDocument(files[0].fileName, files[0].content, undefined, files[0].mimeType);
 
-  const docs = await Promise.all(files.map((file) => intakeDocument(file.fileName, file.content)));
+  const docs = await Promise.all(files.map((file) => intakeDocument(file.fileName, file.content, undefined, file.mimeType)));
   let pageNumber = 1;
   const pages = docs.flatMap((doc) => doc.pages.map((page) => ({ ...page, pageNumber: pageNumber++ })));
   const extractedText = docs
@@ -184,16 +190,17 @@ export async function intakeDocuments(
 export async function intakeDocument(
   filename: string,
   rawContent?: string | Buffer | Uint8Array,
-  fileSizeBytes: number = 0
+  fileSizeBytes: number = 0,
+  mimeType?: string,
 ): Promise<DocumentPackage> {
-  const extension = filename.split('.').pop()?.toLowerCase() || 'pdf';
+  const { fileName, ext } = resolveUploadFileName(filename, rawContent, mimeType);
   let sourceType: DocumentPackage['sourceType'] = 'pdf';
 
-  if (['doc', 'docx'].includes(extension)) {
+  if (ext === '.doc' || ext === '.docx') {
     sourceType = 'docx';
-  } else if (['jpg', 'jpeg', 'png', 'webp', 'bmp'].includes(extension)) {
+  } else if (isImageExtension(ext)) {
     sourceType = 'image';
-  } else if (['txt', 'md', 'html', 'htm'].includes(extension)) {
+  } else if (isTextExtension(ext)) {
     sourceType = 'text';
   }
 
@@ -203,20 +210,30 @@ export async function intakeDocument(
   let pdfBytes: Uint8Array | undefined;
   let pdfParser: PdfParser | undefined;
 
-  if (extension === 'html' || extension === 'htm') {
-    const rawHtml = typeof rawContent === 'string'
+  if (sourceType === 'text') {
+    const text = typeof rawContent === 'string'
       ? rawContent
       : rawContent ? Buffer.from(rawContent).toString('utf8') : '';
-    const htmlText = rawHtml ? extractHtmlDocumentText(rawHtml) : '';
-    if (htmlText) {
-      extractedText = htmlText;
-      pageTexts = [htmlText];
+    extractedText = ext === '.html' || ext === '.htm' ? extractHtmlDocumentText(text) : text;
+    pageTexts = [extractedText];
+    totalPages = 1;
+  } else if (ext === '.docx' && rawContent && typeof rawContent !== 'string') {
+    const directory = await mkdtemp(join(tmpdir(), 'tpaper-intake-docx-'));
+    const inputPath = join(directory, 'paper.docx');
+    const extractedPath = join(directory, 'extracted.txt');
+    try {
+      await writeFile(inputPath, rawContent);
+      await extractAntigravityDocxText(inputPath, extractedPath, directory);
+      extractedText = await readFile(extractedPath, 'utf8');
+      pageTexts = [extractedText];
       totalPages = 1;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   }
 
   // 针对 PDF 二进制文件使用 unpdf 提取全部页面的真实文本
-  if (extension === 'pdf' && rawContent && typeof rawContent !== 'string') {
+  if (ext === '.pdf' && rawContent && typeof rawContent !== 'string') {
     try {
       let uint8: Uint8Array;
       if (Buffer.isBuffer(rawContent)) {
@@ -245,6 +262,7 @@ export async function intakeDocument(
     totalPages = 1;
   }
 
+  const knownPageCount = totalPages || undefined;
   if (totalPages === 0) totalPages = pageTexts.length || 1;
   if (pageTexts.length === 0) pageTexts = Array.from({ length: totalPages }, () => '');
 
@@ -268,30 +286,49 @@ export async function intakeDocument(
       }
       const screenshots = await pdfParser.getScreenshot({ desiredWidth: 768, imageDataUrl: true, imageBuffer: false });
       for (const screenshot of screenshots.pages) {
-        if (screenshot.dataUrl && pages[screenshot.pageNumber - 1]) {
-          pages[screenshot.pageNumber - 1].imageUrl = screenshot.dataUrl;
-        }
+        if (!screenshot.dataUrl) continue;
+        const page = pages[screenshot.pageNumber - 1] ??= { pageNumber: screenshot.pageNumber, text: '' };
+        page.imageUrl = screenshot.dataUrl;
       }
     } catch (err) {
-      console.warn('PDF 页面渲染异常，无法进入视觉 OCR:', err);
+      console.warn('PDF 截图异常，尝试备用页面渲染:', err);
+    }
+    if (!pages.some((page) => page.imageUrl)) {
+      const directory = await mkdtemp(join(tmpdir(), 'tpaper-intake-pdf-'));
+      const inputPath = join(directory, 'paper.pdf');
+      const release = await acquirePdfSlot();
+      try {
+        await writeFile(inputPath, pdfBytes);
+        const pageFiles = await renderAntigravityPdfPages(inputPath, directory, directory, knownPageCount);
+        for (const [index, pageFile] of pageFiles.entries()) {
+          const page = pages[index] ??= { pageNumber: index + 1, text: '' };
+          const jpeg = await readFile(pageFile);
+          page.imageUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+        }
+      } catch (err) {
+        console.warn('PDF 备用页面渲染异常，无法进入视觉 OCR:', err);
+      } finally {
+        release();
+        await rm(directory, { recursive: true, force: true });
+      }
     }
   } else if (isScanned && sourceType === 'image' && rawContent && typeof rawContent !== 'string') {
-    const bytes = Buffer.from(rawContent as Uint8Array);
-    pages[0].imageUrl = `data:image/${extension === 'jpg' ? 'jpeg' : extension};base64,${bytes.toString('base64')}`;
+    const { bytes, mediaType } = await normalizeImageForLlm(Buffer.from(rawContent), ext);
+    pages[0].imageUrl = `data:${mediaType};base64,${bytes.toString('base64')}`;
   }
 
   await pdfParser?.destroy();
 
   return {
-    filename,
+    filename: fileName,
     sourceType,
     fileSizeBytes: resolvedFileSizeBytes,
     extractedText,
     pages,
     metadata: {
       parsedAt: Date.now(),
-      extension,
-      totalPages,
+      extension: ext.slice(1),
+      totalPages: pages.length,
       isScanned,
       extractionStatus: isScanned ? 'ocr-required' : 'text-extracted',
       charCount: extractedText.length,

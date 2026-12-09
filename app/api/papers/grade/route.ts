@@ -29,7 +29,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: true, grade });
   } catch (error: any) {
     const message = error?.message || '大模型评分失败';
-    const status = /QWEN_API_KEY/.test(message) ? 503 : 502;
-    return NextResponse.json({ success: false, error: message, retryable: status === 502 }, { status });
+    const retryable = !/QWEN_API_KEY|ANTIGRAVITY_API_KEY/.test(message);
+    return NextResponse.json({ success: false, error: message, retryable }, { status: 503 });
   }
 }

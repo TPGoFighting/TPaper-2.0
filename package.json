@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node -r sucrase/register --test tests/core-regressions.test.cjs tests/backend.test.cjs tests/chunk-upload.test.cjs tests/mock-exam.test.cjs tests/bug-properties.test.cjs",
+    "test": "node -r sucrase/register --test tests/core-regressions.test.cjs tests/backend.test.cjs tests/chunk-upload.test.cjs tests/mock-exam.test.cjs tests/bug-properties.test.cjs tests/pipeline-hardening.test.cjs",
     "test:real-pdfs": "node -r sucrase/register --test tests/real-pdf-regressions.test.cjs",
     "canary": "node scripts/canary-e2e.mjs"
   },

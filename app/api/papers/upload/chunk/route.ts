@@ -10,11 +10,13 @@ const maxChunkBytes = 128 * 1024;
 const maxBase64Length = Math.ceil(maxChunkBytes / 3) * 4;
 
 export async function POST(req: Request) {
+  const body = await req.json().catch(() => null) ?? {};
+  const action = body.mode === 'mock-material' || body.mode === 'mock-paper' ? 'mock' : 'upload';
   const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
-  const guardBlocked = enforceBillingAndPlatformGuard(session, 'upload', { dryRun: true });
+  const guardBlocked = enforceBillingAndPlatformGuard(session, action, { dryRun: true });
   if (guardBlocked) return guardBlocked;
 
-  const { uploadId, chunkIndex, totalChunks, dataBase64 } = await req.json().catch(() => null) ?? {};
+  const { uploadId, chunkIndex, totalChunks, dataBase64 } = body;
   if (!isUploadId(uploadId) || !isChunkCount(totalChunks)
     || !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
     return NextResponse.json({ success: false, error: '上传标识或分片序号无效' }, { status: 400 });

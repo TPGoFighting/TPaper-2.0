@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { NextResponse } from 'next/server';
 import { enforceBillingAndPlatformGuard } from '../../../../../lib/admin';
 import { auth } from '../../../../../lib/auth';
+import { isTextExtension, resolveUploadFileName } from '../../../../../lib/agent/file-type';
 import { createJob, runGenerationPipeline } from '../../../../../lib/agent/orchestrator';
 import { parseMockConfig, parseUploadMode } from '../../../../../lib/agent/mock-options';
 import type { UploadedSourceFile } from '../../../../../lib/agent/types';
@@ -11,6 +12,8 @@ import { chunkDirectory, isChunkCount, isUploadId } from '../chunks';
 
 const MAX_UPLOAD_FILES = 30;
 const MAX_TOTAL_UPLOAD_BYTES = 62.5 * 1024 * 1024;
+
+class EmptyUploadError extends Error {}
 
 type ChunkFileEntry = {
   uploadId: string;
@@ -43,11 +46,13 @@ async function assembleChunks(entry: ChunkFileEntry): Promise<{ file: UploadedSo
     await rm(completingDirectory, { recursive: true, force: true });
   }
   const data = Buffer.concat(chunks);
-  const trimmedName = entry.fileName.trim();
-  const isText = entry.mimeType?.toLowerCase().includes('text') || /\.(md|txt|html?)$/i.test(trimmedName);
+  if (!data.byteLength) throw new EmptyUploadError('上传的文件内容为空，请重新选择');
+
+  const { fileName, ext } = resolveUploadFileName(entry.fileName.trim(), data, entry.mimeType);
+  const isText = isTextExtension(ext) || Boolean(entry.mimeType?.toLowerCase().includes('text'));
   return {
     file: {
-      fileName: trimmedName,
+      fileName,
       mimeType: entry.mimeType,
       content: isText ? data.toString('utf8') : data,
     },
@@ -118,7 +123,7 @@ export async function POST(req: Request) {
       force: force === true || mode !== 'transcribe',
       mode,
       mockOptions,
-      ...(sourceFiles.length > 1 ? { sourceFiles } : {}),
+      ...(sourceFiles.length ? { sourceFiles } : {}),
       ...(session?.user.id ? { ownerId: session.user.id } : {}),
     });
 
@@ -136,6 +141,9 @@ export async function POST(req: Request) {
       message: '试卷已成功上传并启动多模态解析流水线',
     });
   } catch (error) {
+    if (error instanceof EmptyUploadError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return NextResponse.json({ success: false, error: '上传分片缺失，请重新上传' }, { status: 400 });
     }

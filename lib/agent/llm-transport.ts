@@ -80,7 +80,7 @@ function isNetworkTimeout(error: unknown): boolean {
 
 export function isUpstreamUnavailableError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? '');
-  return /HTTP (?:500|502|503|504|429)|超时|ECONNREFUSED|fetch failed/i.test(msg);
+  return /HTTP (?:500|502|503|504|429)|超时|ECONNREFUSED|fetch failed|超出输出长度限制|未返回有效的试卷 JSON|SSE 响应体为空|缺少 questions 数组|MaxTokensMessagesError/i.test(msg);
 }
 
 class RetryableMessagesError extends Error {}

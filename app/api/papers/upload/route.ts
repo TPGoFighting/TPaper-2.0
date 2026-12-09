@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { enforceBillingAndPlatformGuard, getPlatformConfig, isAdminUser } from '../../../../lib/admin';
 import { auth } from '../../../../lib/auth';
+import { isTextExtension, resolveUploadFileName } from '../../../../lib/agent/file-type';
 import { createJob, runGenerationPipeline } from '../../../../lib/agent/orchestrator';
 import { parseMockConfig, parseUploadMode } from '../../../../lib/agent/mock-options';
 import type { UploadedSourceFile } from '../../../../lib/agent/types';
@@ -9,15 +10,14 @@ import { checkRateLimit } from '../../../../lib/rate-limit';
 const MAX_UPLOAD_FILES = 30;
 const MAX_TOTAL_UPLOAD_BYTES = 62.5 * 1024 * 1024;
 
-async function readUploadedFile(file: File): Promise<UploadedSourceFile> {
-  const fileName = file.name || '试卷文档.pdf';
-  const lower = fileName.toLowerCase();
-  const isText = file.type.includes('text') || lower.endsWith('.txt') || lower.endsWith('.md')
-    || lower.endsWith('.html') || lower.endsWith('.htm');
+async function readUploadedFile(file: File, overrideFileName?: string): Promise<UploadedSourceFile> {
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const { fileName, ext } = resolveUploadFileName(overrideFileName || file.name, bytes, file.type);
+  const isText = isTextExtension(ext) || file.type.toLowerCase().includes('text');
   return {
     fileName,
     mimeType: file.type || undefined,
-    content: isText ? await file.text() : Buffer.from(await file.arrayBuffer()),
+    content: isText ? bytes.toString('utf8') : bytes,
   };
 }
 
@@ -26,19 +26,34 @@ export async function POST(req: Request) {
   if (rateLimited) return rateLimited;
 
   try {
-    const formData = await req.formData();
-    const uploadedEntries = [...formData.getAll('files'), ...formData.getAll('file')]
+    const isJson = req.headers.get('content-type')?.toLowerCase().includes('application/json');
+    const formData = isJson ? undefined : await req.formData();
+    const fields = formData ? {
+      text: formData.get('text'),
+      fileName: formData.get('fileName'),
+      force: formData.get('force'),
+      mode: formData.get('mode'),
+      mockConfig: formData.get('mockConfig'),
+    } : await req.json().catch(() => null) ?? {};
+    const uploadedEntries = (formData ? [...formData.getAll('files'), ...formData.getAll('file')] : [])
       .filter((entry): entry is File => entry instanceof File && entry.size > 0);
-    const textContent = (formData.get('text') as string) || '';
-    const customFileName = ((formData.get('fileName') as string) || '').trim();
-    const force = formData.get('force') === '1';
+    const textContent = typeof fields.text === 'string' ? fields.text : '';
+    const customFileName = typeof fields.fileName === 'string' ? fields.fileName.trim() : '';
+    const force = fields.force === true || fields.force === '1';
+
+    if (uploadedEntries.length === 0 && !textContent.trim()) {
+      return NextResponse.json(
+        { success: false, error: '请上传试卷文件或输入文本内容' },
+        { status: 400 },
+      );
+    }
 
     let mode;
     let mockOptions;
     try {
-      mode = parseUploadMode(formData.get('mode'));
+      mode = parseUploadMode(fields.mode);
       if (mode !== 'transcribe') {
-        mockOptions = parseMockConfig(formData.get('mockConfig'), mode);
+        mockOptions = parseMockConfig(fields.mockConfig, mode);
       }
     } catch (error: any) {
       return NextResponse.json(
@@ -67,7 +82,8 @@ export async function POST(req: Request) {
     const guardBlocked = enforceBillingAndPlatformGuard(session, mode === 'transcribe' ? 'upload' : 'mock');
     if (guardBlocked) return guardBlocked;
 
-    const sourceFiles = await Promise.all(uploadedEntries.map(readUploadedFile));
+    const overrideFileName = uploadedEntries.length === 1 ? customFileName : undefined;
+    const sourceFiles = await Promise.all(uploadedEntries.map((file) => readUploadedFile(file, overrideFileName)));
     if (sourceFiles.length > 0 && textContent.trim()) {
       sourceFiles.push({ fileName: '补充文本.txt', content: textContent, mimeType: 'text/plain' });
     }

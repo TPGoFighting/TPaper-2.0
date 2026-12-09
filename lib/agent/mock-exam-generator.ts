@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import { withoutEmoji } from '../emoji';
 import { callQwenLLM, extractJsonFromMarkdown, type ChatMessage } from '../llm/client';
 import type { MockDifficulty, MockScale, PaperGenerationKind, Question, SamplePaper } from '../types/paper';
@@ -12,7 +12,6 @@ import {
   chunkTextByLimit,
   configuredApiTimeout,
   extractPdfText,
-  IMAGE_MEDIA_TYPES,
   imageBlock,
   isAntigravityApiEngineEnabled,
   isRealAnswer,
@@ -34,6 +33,7 @@ import {
 } from './paper-extract-utils';
 import { extractHtmlDocumentText, intakeDocument, intakeDocuments } from './document-intake';
 import { extractDeterministicRubric } from './exam-rubric';
+import { isImageExtension, normalizeImageForLlm, resolveUploadFileName } from './file-type';
 import { sanitizePassages, sanitizePresentation, sanitizeStudyAnnotations } from './latex-sanitize';
 import { ANSWER_FIGURE_FORMAT, PAPER_FORMAT_RULES } from './paper-format-prompt';
 import { understandPaperWithLLM } from './paper-understanding';
@@ -183,12 +183,13 @@ function chunkTextUniformly(text: string): string[] {
 async function prepareMaterialContent(
   fileName: string,
   rawContent: string | Buffer | Uint8Array,
+  mimeType?: string,
 ): Promise<{ text?: string; textChunks?: string[]; imageBatches?: ContentBlock[][] }> {
-  const ext = extname(fileName).toLowerCase();
+  const { ext } = resolveUploadFileName(fileName, rawContent, mimeType);
   const bytes = Buffer.isBuffer(rawContent) ? rawContent : Buffer.from(rawContent);
-  const mediaType = IMAGE_MEDIA_TYPES[ext];
-  if (mediaType) {
-    return { imageBatches: [[imageBlock(bytes, mediaType)]] };
+  if (isImageExtension(ext)) {
+    const normalized = await normalizeImageForLlm(bytes, ext);
+    return { imageBatches: [[imageBlock(normalized.bytes, normalized.mediaType)]] };
   }
   if (ext === '.txt' || ext === '.md') {
     const text = withoutEmoji(bytes.toString('utf8')).trim();
@@ -274,7 +275,7 @@ async function prepareMaterialSources(
   const textParts: string[] = [];
   const allImages: ContentBlock[] = [];
   for (const file of files) {
-    const part = await prepareMaterialContent(file.fileName, file.content);
+    const part = await prepareMaterialContent(file.fileName, file.content, file.mimeType);
     if (part.text?.trim()) {
       textParts.push(files.length > 1 ? `【资料文件：${withoutEmoji(file.fileName)}】\n${part.text.trim()}` : part.text.trim());
     }

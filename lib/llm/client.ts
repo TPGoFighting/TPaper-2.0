@@ -67,8 +67,6 @@ export async function callQwenLLM(
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
     if (!res.ok) {
       const errorText = await res.text().catch(() => '');
       throw new Error(`Qwen API Error (${res.status}): ${errorText}`);
@@ -78,11 +76,12 @@ export async function callQwenLLM(
     const content = data.choices?.[0]?.message?.content || '';
     return content;
   } catch (err: any) {
-    clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
       throw new Error(`Qwen LLM API 请求超时 (${Math.round(timeoutMs / 1000)}s)`);
     }
     throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

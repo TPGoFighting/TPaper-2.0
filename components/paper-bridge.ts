@@ -15,17 +15,35 @@ export async function handleGradeBridgeRequest(
   message: { id: number; payload?: unknown },
   signal: AbortSignal,
 ) {
-  let result: unknown;
-  try {
-    const response = await fetch('/api/papers/grade', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(message.payload),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+  const unavailable = { success: false, error: '评分服务暂时不可用，请稍后重试' };
+  let result: unknown = unavailable;
+  for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+    let retryable: boolean;
+    try {
+      const response = await fetch('/api/papers/grade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message.payload),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(135_000)]),
+      });
+      const body = await response.json().catch(() => unavailable);
+      result = body;
+      retryable = [429, 502, 503, 504].includes(response.status) || body?.retryable === true;
+    } catch {
+      result = unavailable;
+      retryable = true;
+    }
+    if (!retryable || attempt === 1 || signal.aborted) break;
+
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 800);
+      signal.addEventListener('abort', finish, { once: true });
     });
-    result = await response.json();
-  } catch {
-    result = { success: false, error: '评分服务暂时不可用，请稍后重试' };
   }
   if (!signal.aborted) {
     frame.postMessage({ type: 'TPAPER_GRADE_RESULT', id: message.id, result }, '*');
