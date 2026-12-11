@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { enforceBillingAndPlatformGuard, getPlatformConfig, isAdminUser } from '../../../../lib/admin';
-import { auth } from '../../../../lib/auth';
 import { isTextExtension, resolveUploadFileName } from '../../../../lib/agent/file-type';
 import { createJob, runGenerationPipeline } from '../../../../lib/agent/orchestrator';
 import { parseMockConfig, parseUploadMode } from '../../../../lib/agent/mock-options';
 import type { UploadedSourceFile } from '../../../../lib/agent/types';
 import { checkRateLimit } from '../../../../lib/rate-limit';
+import { resolveUploadSession } from '../../../../lib/upload-token';
 
 const MAX_UPLOAD_FILES = 30;
 const MAX_TOTAL_UPLOAD_BYTES = 62.5 * 1024 * 1024;
@@ -63,7 +63,7 @@ export async function POST(req: Request) {
     }
 
     const maxFiles = Math.min(MAX_UPLOAD_FILES, getPlatformConfig().maxUploadFiles);
-    const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
+    const session = await resolveUploadSession(req);
     if (uploadedEntries.length > maxFiles && !isAdminUser(session?.user)) {
       return NextResponse.json(
         { success: false, error: `单次最多上传 ${maxFiles} 个文件` },

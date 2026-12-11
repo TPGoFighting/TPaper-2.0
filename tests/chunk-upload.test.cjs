@@ -33,19 +33,98 @@ function sendChunk(uploadId, chunkIndex, totalChunks, data) {
   return post('chunk', { uploadId, chunkIndex, totalChunks, dataBase64: data.toString('base64') });
 }
 
-test('chunk upload stores decoded bytes and returns the chunk receipt', async (t) => {
+function binaryChunkRequest(params, body) {
+  const url = new URL('http://localhost/api/papers/upload/chunk');
+  url.search = new URLSearchParams(params).toString();
+  return new Request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'Application/Octet-Stream; charset=binary' },
+    body,
+  });
+}
+
+test('legacy JSON chunk upload stores 512 KiB of decoded bytes and returns the chunk receipt', async (t) => {
   const { uploadId, directory } = upload(t);
-  const bytes = Buffer.alloc(128 * 1024, 0xfe);
+  const bytes = Buffer.alloc(512 * 1024, 0xfe);
   const response = await sendChunk(uploadId, 0, 1, bytes);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { success: true, uploadId, chunkIndex: 0 });
   assert.deepEqual(readFileSync(join(directory, '0.part')), bytes);
 });
 
+test('binary chunk upload stores 512 KiB byte-for-byte and returns the chunk receipt', async (t) => {
+  const { POST } = require('../app/api/papers/upload/chunk/route.ts');
+  const { uploadId, directory } = upload(t);
+  const bytes = Buffer.alloc(512 * 1024, 0xfe);
+  bytes[0] = 0;
+  bytes[1] = 255;
+  const response = await POST(binaryChunkRequest({ uploadId, chunkIndex: 1, totalChunks: 2 }, bytes));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, uploadId, chunkIndex: 1 });
+  assert.deepEqual(readFileSync(join(directory, '1.part')), bytes);
+});
+
+test('binary chunk upload rejects invalid query parameters before reading the body', async (t) => {
+  const { POST } = require('../app/api/papers/upload/chunk/route.ts');
+  const { uploadId, directory } = upload(t);
+  const valid = { uploadId, chunkIndex: '0', totalChunks: '1' };
+  for (const invalid of [
+    { uploadId: '../outside' }, { uploadId: '' },
+    { chunkIndex: '' }, { chunkIndex: '-1' }, { chunkIndex: '0.0' }, { chunkIndex: '0x0' }, { chunkIndex: '1' },
+    { totalChunks: '' }, { totalChunks: ' 1' }, { totalChunks: '1e0' }, { totalChunks: '0' }, { totalChunks: '2001' },
+  ]) {
+    const request = binaryChunkRequest({ ...valid, ...invalid }, Buffer.from([1]));
+    assert.equal((await POST(request)).status, 400, JSON.stringify(invalid));
+    assert.equal(request.bodyUsed, false);
+  }
+  for (const key of Object.keys(valid)) {
+    const params = { ...valid };
+    delete params[key];
+    const request = binaryChunkRequest(params, Buffer.from([1]));
+    assert.equal((await POST(request)).status, 400, `missing ${key}`);
+    assert.equal(request.bodyUsed, false);
+  }
+  assert.equal(existsSync(directory), false);
+});
+
+test('binary chunk upload rejects empty and oversized bodies without writing', async (t) => {
+  const { POST } = require('../app/api/papers/upload/chunk/route.ts');
+  const { uploadId, directory } = upload(t);
+  for (const size of [0, 512 * 1024 + 1]) {
+    const response = await POST(binaryChunkRequest({ uploadId, chunkIndex: 0, totalChunks: 1 }, Buffer.alloc(size)));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /512 KiB/);
+  }
+  assert.equal(existsSync(directory), false);
+});
+
+test('binary chunk upload applies login and maintenance guards before validating or reading the request', async (t) => {
+  const { POST } = require('../app/api/papers/upload/chunk/route.ts');
+  const { db } = require('../lib/db.ts');
+  const { uploadId, directory } = upload(t);
+  const set = db.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)');
+  t.after(() => db.prepare('DELETE FROM system_settings WHERE key IN (?, ?)').run('billing_config', 'platform_config'));
+  set.run('billing_config', JSON.stringify({ requireLoginForMock: true }), Date.now());
+  for (const mode of ['mock-material', 'mock-paper']) {
+    const request = binaryChunkRequest({ uploadId, mode }, Buffer.from([1]));
+    assert.equal((await POST(request)).status, 401);
+    assert.equal(request.bodyUsed, false);
+  }
+
+  set.run('platform_config', JSON.stringify({ maintenanceMode: true }), Date.now());
+  const request = binaryChunkRequest({ uploadId, chunkIndex: 0, totalChunks: 1 }, Buffer.from([1]));
+  assert.equal((await POST(request)).status, 503);
+  assert.equal(request.bodyUsed, false);
+  assert.equal(existsSync(directory), false);
+});
+
 test('retry overwrites the same chunk, including when the new bytes are shorter', async (t) => {
   const { uploadId, directory } = upload(t);
   assert.equal((await sendChunk(uploadId, 0, 1, Buffer.from('original'))).status, 200);
-  assert.equal((await sendChunk(uploadId, 0, 1, Buffer.from('new'))).status, 200);
+  assert.equal((await post('chunk', { uploadId, chunkIndex: 0, totalChunks: 1, dataBase64: 'bmV3AA' })).status, 200);
+  assert.deepEqual(readFileSync(join(directory, '0.part')), Buffer.from([0x6e, 0x65, 0x77, 0]));
+  const { POST } = require('../app/api/papers/upload/chunk/route.ts');
+  assert.equal((await POST(binaryChunkRequest({ uploadId, chunkIndex: 0, totalChunks: 1 }, Buffer.from('new')))).status, 200);
   assert.equal(readFileSync(join(directory, '0.part'), 'utf8'), 'new');
 });
 
@@ -61,8 +140,8 @@ test('chunk upload rejects invalid indices, counts and payloads before writing',
   for (const invalid of [
     { chunkIndex: -1 }, { chunkIndex: 0.5 }, { chunkIndex: 1 },
     { totalChunks: 0 }, { totalChunks: 2001 }, { totalChunks: '1' },
-    { dataBase64: '' }, { dataBase64: 'YQ==!' },
-    { dataBase64: Buffer.alloc(128 * 1024 + 1).toString('base64') },
+    { dataBase64: '' }, { dataBase64: 'YQ==!' }, { dataBase64: 'YR==' },
+    { dataBase64: Buffer.alloc(512 * 1024 + 1).toString('base64') },
   ]) {
     assert.equal((await post('chunk', { ...valid, ...invalid })).status, 400);
   }

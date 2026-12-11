@@ -351,6 +351,43 @@ test('Qwen billing rejection skips retry and fails over to Antigravity', async (
   assert.deepEqual(urls, ['https://qwen.example/v1/chat/completions', 'https://antigravity.example/v1/messages']);
 });
 
+test('grading endpoint accepts a zero-point question and preserves qualitative feedback', async (t) => {
+  setupProviders(t, { ANTIGRAVITY_API_KEY: '' });
+  const modelGrade = { ...gradeResult, strengths: ['指出循环等待'], missingPoints: ['遗漏互斥条件'] };
+  t.mock.method(global, 'fetch', async () => qwenContent(JSON.stringify(modelGrade)));
+
+  const response = await post('grade', { ...gradeRequest, points: 0 });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, grade: { ...modelGrade, score: 0 } });
+});
+
+test('grading endpoint rejects invalid scores and empty questions or answers', async () => {
+  for (const invalid of [
+    { points: -1 }, { points: 101 }, { points: NaN }, { points: 'NaN' }, { points: undefined }, { points: '' },
+    { question: '' }, { answer: '   ' },
+  ]) {
+    const response = await post('grade', { ...gradeRequest, ...invalid });
+    assert.equal(response.status, 400, JSON.stringify(invalid));
+    assert.equal((await response.json()).success, false);
+  }
+});
+
+test('the grader asks for detailed feedback and a score of zero on unscored practice', async (t) => {
+  setupProviders(t, { ANTIGRAVITY_API_KEY: '' });
+  const { gradeSubjectiveAnswer } = require('../lib/llm/grading.ts');
+  let messages;
+  t.mock.method(global, 'fetch', async (_url, init) => {
+    ({ messages } = JSON.parse(init.body));
+    return qwenContent(JSON.stringify(gradeResult));
+  });
+
+  assert.deepEqual(await gradeSubjectiveAnswer({ ...gradeRequest, points: 0 }), { ...gradeResult, score: 0 });
+  assert.equal(JSON.parse(messages[1].content).maxPoints, 0);
+  assert.match(messages[0].content, /不计分.*练习题.*满分 0 分/);
+  assert.match(messages[0].content, /score 必须为 0/);
+  assert.match(messages[0].content, /详细.*feedback.*strengths.*missingPoints/);
+});
+
 test('Qwen retries malformed grading JSON once and sends the question in the user message', async (t) => {
   setupProviders(t, { ANTIGRAVITY_API_KEY: '' });
   let attempts = 0;

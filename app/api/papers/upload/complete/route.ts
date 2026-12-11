@@ -3,11 +3,11 @@ import { readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NextResponse } from 'next/server';
 import { enforceBillingAndPlatformGuard } from '../../../../../lib/admin';
-import { auth } from '../../../../../lib/auth';
 import { isTextExtension, resolveUploadFileName } from '../../../../../lib/agent/file-type';
 import { createJob, runGenerationPipeline } from '../../../../../lib/agent/orchestrator';
 import { parseMockConfig, parseUploadMode } from '../../../../../lib/agent/mock-options';
 import type { UploadedSourceFile } from '../../../../../lib/agent/types';
+import { resolveUploadSession } from '../../../../../lib/upload-token';
 import { chunkDirectory, isChunkCount, isUploadId } from '../chunks';
 
 const MAX_UPLOAD_FILES = 30;
@@ -98,7 +98,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
+    const session = await resolveUploadSession(req);
     const guardBlocked = enforceBillingAndPlatformGuard(session, mode === 'transcribe' ? 'upload' : 'mock');
     if (guardBlocked) return guardBlocked;
 

@@ -9,9 +9,10 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const question = typeof body?.question === 'string' ? body.question.trim() : '';
   const answer = typeof body?.answer === 'string' ? body.answer.trim() : '';
-  const points = Number(body?.points);
+  const rawPoints = body?.points;
+  const points = typeof rawPoints === 'string' && rawPoints.trim() ? Number(rawPoints) : rawPoints;
 
-  if (!question || !answer || !Number.isFinite(points) || points <= 0 || points > 100) {
+  if (!question || !answer || !Number.isFinite(points) || points < 0 || points > 100) {
     return NextResponse.json(
       { success: false, error: '评分请求缺少题目、答案或有效分值' },
       { status: 400 }

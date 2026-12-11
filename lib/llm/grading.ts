@@ -49,12 +49,14 @@ export async function gradeSubjectiveAnswer(request: SubjectiveGradeRequest): Pr
 只输出 JSON，不要 Markdown：
 {
   "score": 0,
-  "feedback": "一句话总评",
+  "feedback": "${maxPoints === 0 ? '具体评价学生作答' : '一句话总评'}",
   "strengths": ["答对的关键点"],
   "missingPoints": ["遗漏或错误的关键点"],
   "confidence": "high|medium|low"
 }
-score 必须是 0 到 ${maxPoints} 之间的数字。`;
+${maxPoints === 0
+    ? '这是一道不计分的练习题（满分 0 分），score 必须为 0。仍须提供详细反馈：在 feedback 中评价作答，在 strengths 中列出答对的要点，在 missingPoints 中列出遗漏或错误的要点。'
+    : `score 必须是 0 到 ${maxPoints} 之间的数字。`}`;
   const userPayload = JSON.stringify({
     question: capText(request.question, 8000),
     studentAnswer: capText(request.answer, 6000),

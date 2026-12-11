@@ -29,28 +29,53 @@ const inputModes = [
 
 type MockSourceKind = 'mock-material' | 'mock-paper' | 'existing-paper';
 type PaperOption = { id: string; title: string; subject: string; questionCount: number; isSample?: boolean };
+type UploadTarget = { uploadBaseUrl: string; authToken?: string };
 
 const pollInterval = 2500;
 const maxPollAttempts = 720; // up to 30 minutes for large multi-page scanned PDFs
 const activeJobStorageKey = 'tpaper:active-job:v1';
 const timeoutMessage = '生成任务处理超时，请稍后重试';
 const MAX_UPLOAD_FILES = 30;
-const DIRECT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
+const DIRECT_UPLOAD_MAX_BYTES = 256 * 1024;
 const CHUNK_SIZE_BYTES = 128 * 1024;
+const UPLOAD_CONNECT_TIMEOUT_MS = 10_000;
+
+function uploadRequestOptions(authToken?: string, contentType?: string): RequestInit {
+  return {
+    headers: {
+      ...(contentType ? { 'Content-Type': contentType } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    },
+    ...(authToken ? { credentials: 'omit' } : {}),
+  };
+}
+
+async function getUploadTarget(mode: UploadMode, signal: AbortSignal): Promise<UploadTarget> {
+  const res = await fetch('/api/papers/upload/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(UPLOAD_CONNECT_TIMEOUT_MS)]),
+  }).catch(() => undefined);
+  const payload = await res?.json().catch(() => undefined);
+  signal.throwIfAborted();
+
+  if (res && payload && [401, 402, 403, 503].includes(res.status)) {
+    const err = new Error(payload.error || '启动转换失败，请重试') as Error & { needsUpgrade?: boolean };
+    if (res.status === 402 || payload.code === 'PAYMENT_REQUIRED') err.needsUpgrade = true;
+    throw err;
+  }
+
+  return res?.ok && payload?.success && typeof payload.uploadBaseUrl === 'string'
+    && payload.uploadBaseUrl && typeof payload.token === 'string' && payload.token
+    ? { uploadBaseUrl: payload.uploadBaseUrl, authToken: payload.token }
+    : { uploadBaseUrl: '' };
+}
 
 function makeUploadId() {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `up-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step));
-  }
-  return btoa(binary);
 }
 
 function parseOptionalQuestionCount(raw: string): number | undefined {
@@ -218,38 +243,96 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
     effectiveMode: UploadMode,
     mockConfig: Record<string, unknown> | undefined,
     signal: AbortSignal,
-  ) {
+    { uploadBaseUrl, authToken }: UploadTarget,
+  ): Promise<Response> {
     const descriptors: Array<{ uploadId: string; totalChunks: number; fileName: string; mimeType?: string }> = [];
+    const workerController = new AbortController();
+    const chunkSignal = AbortSignal.any([signal, workerController.signal]);
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    let activeBaseUrl = uploadBaseUrl;
+    let uploadedBytes = 0;
+    setLiveActivity('正在上传 0%');
     for (const file of files) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      chunkSignal.throwIfAborted();
       const uploadId = makeUploadId();
-      const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK_SIZE_BYTES));
-      let nextChunk = 0;
-      const worker = async () => {
-        while (nextChunk < totalChunks) {
-          const index = nextChunk++;
-          const slice = bytes.subarray(index * CHUNK_SIZE_BYTES, (index + 1) * CHUNK_SIZE_BYTES);
-          const res = await fetch('/api/papers/upload/chunk', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uploadId,
-              chunkIndex: index,
-              totalChunks,
-              dataBase64: bytesToBase64(slice),
-              ...(effectiveMode !== 'transcribe' ? { mode: effectiveMode } : {}),
-            }),
-            signal,
-          });
-          const payload = await res.json().catch(() => ({}));
-          if (!res.ok || !payload.success) {
-            const err = new Error(payload.error || `上传 ${file.name} 分片失败`) as Error & { needsUpgrade?: boolean };
-            if (res.status === 402 || payload.code === 'PAYMENT_REQUIRED') err.needsUpgrade = true;
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+      const uploadChunk = async (index: number) => {
+        const body = file.slice(index * CHUNK_SIZE_BYTES, (index + 1) * CHUNK_SIZE_BYTES);
+        const query = new URLSearchParams({
+          uploadId,
+          chunkIndex: String(index),
+          totalChunks: String(totalChunks),
+          ...(effectiveMode !== 'transcribe' ? { mode: effectiveMode } : {}),
+        });
+        for (let attempt = 0; ; attempt++) {
+          chunkSignal.throwIfAborted();
+          let res: Response | undefined;
+          let payload;
+          let transportError: unknown;
+          try {
+            res = await fetch(`${activeBaseUrl}/api/papers/upload/chunk?${query}`, {
+              method: 'POST',
+              ...uploadRequestOptions(activeBaseUrl ? authToken : undefined, 'application/octet-stream'),
+              body,
+              signal: AbortSignal.any([
+                chunkSignal,
+                AbortSignal.timeout(activeBaseUrl && index === 0 ? UPLOAD_CONNECT_TIMEOUT_MS : 45_000),
+              ]),
+            });
+            payload = await res.json().catch((error) => {
+              if (!(error instanceof SyntaxError)) throw error;
+            });
+          } catch (error) {
+            transportError = error;
+          }
+          chunkSignal.throwIfAborted();
+          if (res?.ok && payload?.success) {
+            uploadedBytes += body.size;
+            const percent = Math.floor(uploadedBytes / totalBytes * 100);
+            setLiveActivity(`正在上传 ${percent}%`);
+            setProgress(Math.min(18, Math.round(percent * 0.18)));
+            return true;
+          }
+
+          const retryable = !res || res.status >= 500 || (res.ok && transportError)
+            || (payload === undefined && [400, 408, 429].includes(res.status));
+          if (retryable && index === 0 && activeBaseUrl) return false;
+          if (!retryable || attempt === 3) {
+            if (transportError && (!res || res.ok)) throw transportError;
+            const err = new Error(payload?.error || `上传 ${file.name} 分片失败`) as Error & { needsUpgrade?: boolean };
+            if (res?.status === 402 || payload?.code === 'PAYMENT_REQUIRED') err.needsUpgrade = true;
             throw err;
           }
+
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              clearTimeout(timer);
+              chunkSignal.removeEventListener('abort', finish);
+              resolve();
+            };
+            const timer = setTimeout(finish, 300 * 2 ** attempt);
+            chunkSignal.addEventListener('abort', finish, { once: true });
+          });
         }
       };
-      await Promise.all(Array.from({ length: Math.min(4, totalChunks) }, worker));
+      if (!await uploadChunk(0)) {
+        activeBaseUrl = '';
+        // Keep all files and the completion request on the same origin.
+        if (descriptors.length) {
+          return uploadChunkedFiles(files, compositeName, effectiveMode, mockConfig, signal, { uploadBaseUrl: '' });
+        }
+        await uploadChunk(0);
+      }
+      let nextChunk = 1;
+      const worker = async () => {
+        while (nextChunk < totalChunks) await uploadChunk(nextChunk++);
+      };
+      try {
+        await Promise.all(Array.from({ length: Math.min(6, totalChunks - 1) }, worker));
+      } catch (error) {
+        workerController.abort();
+        throw error;
+      }
       descriptors.push({
         uploadId,
         totalChunks,
@@ -268,9 +351,9 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
           fileName: compositeName,
           ...(effectiveMode !== 'transcribe' ? { mode: effectiveMode, mockConfig } : {}),
         };
-    return fetch('/api/papers/upload/complete', {
+    return fetch(`${activeBaseUrl}/api/papers/upload/complete`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      ...uploadRequestOptions(activeBaseUrl ? authToken : undefined, 'application/json'),
       body: JSON.stringify(completeBody),
       signal,
     });
@@ -326,6 +409,7 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
     try {
       const uploadSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
       let response: Response;
+      let data;
       if (sample) {
         response = await fetch('/api/papers/generate', {
           method: 'POST',
@@ -344,9 +428,11 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
           signal: uploadSignal,
         });
       } else if (files?.length) {
+        const target = await getUploadTarget(effectiveMode, uploadSignal);
+        const { uploadBaseUrl, authToken } = target;
         const totalSize = files.reduce((sum, file) => sum + file.size, 0);
         if (totalSize > DIRECT_UPLOAD_MAX_BYTES) {
-          response = await uploadChunkedFiles(files, name, effectiveMode, mockConfig, uploadSignal);
+          response = await uploadChunkedFiles(files, name, effectiveMode, mockConfig, uploadSignal, target);
         } else {
           const body = new FormData();
           for (const file of files) body.append('files', file);
@@ -355,7 +441,25 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
             body.append('mode', effectiveMode);
             body.append('mockConfig', JSON.stringify(mockConfig));
           }
-          response = await fetch('/api/papers/upload', { method: 'POST', body, signal: uploadSignal });
+          const direct = await fetch(`${uploadBaseUrl}/api/papers/upload`, {
+            method: 'POST',
+            ...uploadRequestOptions(authToken),
+            body,
+            signal: uploadBaseUrl
+              ? AbortSignal.any([uploadSignal, AbortSignal.timeout(UPLOAD_CONNECT_TIMEOUT_MS)])
+              : uploadSignal,
+          }).catch(() => uploadSignal.throwIfAborted());
+          const directData = await direct?.json().catch((error) => {
+            uploadSignal.throwIfAborted();
+            if (direct.ok && error instanceof SyntaxError) throw error;
+          });
+          if (!direct || [408, 429, 502, 503, 504].includes(direct.status)
+            || (directData === undefined && (direct.ok || direct.status === 400))) {
+            response = await uploadChunkedFiles(files, name, effectiveMode, mockConfig, uploadSignal, target);
+          } else {
+            response = direct;
+            data = directData ?? null;
+          }
         }
       } else {
         const body = new FormData();
@@ -366,13 +470,16 @@ export function InteractiveDropzone({ onPaperReady }: InteractiveDropzoneProps) 
         }
         response = await fetch('/api/papers/upload', { method: 'POST', body, signal: uploadSignal });
       }
-      const data = await response.json();
-      if (!response.ok || !data.success || !data.jobId) {
-        const err = new Error(data.error || '启动转换失败，请重试') as Error & { needsUpgrade?: boolean };
-        if (response.status === 402 || data.code === 'PAYMENT_REQUIRED') err.needsUpgrade = true;
+      if (data === undefined) data = await response.json();
+      if (!response.ok || !data?.success || !data.jobId) {
+        const err = new Error(data?.error || '启动转换失败，请重试') as Error & { needsUpgrade?: boolean };
+        if (response.status === 402 || data?.code === 'PAYMENT_REQUIRED') err.needsUpgrade = true;
         throw err;
       }
-      if (files?.length) setSelectedFiles([]);
+      if (files?.length) {
+        setSelectedFiles([]);
+        setLiveActivity('');
+      }
       try {
         sessionStorage.setItem(activeJobStorageKey, JSON.stringify({ jobId: data.jobId, fileName: name, sampleId: sample?.id, isMock }));
       } catch {}
